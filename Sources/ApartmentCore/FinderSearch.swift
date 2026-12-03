@@ -238,7 +238,7 @@ public enum FinderSearch {
 
     private static let trailingQueryPostalRegex = try! NSRegularExpression(pattern: #"\b\d{5}(?:-\d{4})?\s*$"#)
 
-    private struct Query {
+    fileprivate struct Query {
         let terms: [String]
         let exactTerms: [Bool]
         let postalCode: String?
