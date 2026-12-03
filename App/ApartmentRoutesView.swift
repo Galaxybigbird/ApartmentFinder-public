@@ -247,13 +247,14 @@ private struct ApartmentAddressEditor: View {
                     }
                 }
                 .onAppear {
-                    let resolved = DeliveryAddress.resolve(stop.address, unit: stop.unit, knownAddresses: store.knownApartmentAddresses)
+                    let resolved = store.resolveAddress(stop.address, unit: stop.unit)
                     address = resolved.address; matchingAddress = resolved.address
-                    if let rule = store.personal.apartmentRules.last(where: { $0.id == LocalSearch.addressKey(address) || LocalSearch.addressKey($0.address) == LocalSearch.addressKey(address) }) {
+                    let addrKey = LocalSearch.addressKey(address)
+                    if let rule = store.personal.apartmentRules.last(where: { $0.id == addrKey || LocalSearch.addressKey($0.address) == addrKey }) {
                         address = rule.address; matchingAddress = rule.matchingAddress ?? resolved.address
                         name = rule.name; kind = rule.kind
-                        communityID = rule.communityID.flatMap { id in store.communities.first { $0.id == id }?.id } ?? ""
-                    } else if let known = store.communities.first(where: { LocalSearch.addressKey($0.address) == LocalSearch.addressKey(address) }) {
+                        communityID = rule.communityID.flatMap { store.community(id: $0)?.id } ?? ""
+                    } else if let known = store.communities.first(where: { LocalSearch.addressKey($0.address) == addrKey }) {
                         name = known.name; communityID = known.id
                     }
                 }

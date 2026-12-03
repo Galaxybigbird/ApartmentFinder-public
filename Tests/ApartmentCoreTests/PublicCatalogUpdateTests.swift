@@ -465,6 +465,67 @@ final class PublicCatalogUpdateTests: XCTestCase {
         XCTAssertEqual(LocalSearch.addressKey(romeNoDir.address), "4425 w rome blvd")
         XCTAssertEqual(romeNoDir.unit, "111")
 
+        // Real Wave 39+ navigation latency benchmarks across all 2,461+ communities & 355k+ pins:
+        let tApply = Date()
+        let (mergedPack, policy) = PublicCatalogSupplement.applyingIndexed(
+            catalog: sel.catalog, paths: sel.paths, to: nil,
+            resolveReferencePlace: { sel.placeStore.place(id: $0) }
+        )
+        let applyMs = Date().timeIntervalSince(tApply) * 1000.0
+
+        let tDir = Date()
+        let directoryCommunities = PersonalCommunityDirectory.applying(
+            places: [], rules: [], to: mergedPack.catalog.communities
+        )
+        let dirMs = Date().timeIntervalSince(tDir) * 1000.0
+
+        let tIdx = Date()
+        let searchIndex = FinderSearch.CommunityIndex(communities: directoryCommunities)
+        let dirIndex = ApartmentRoutePlan.DirectoryIndex(communities: directoryCommunities, precomputedResolver: searchIndex.resolver)
+        let idxMs = Date().timeIntervalSince(tIdx) * 1000.0
+
+        let pickerQueries = [
+            "", "b", "bl", "blo", "bloo", "bloom", "7075", "7075 gowan", "3300 tenaya",
+            "89129", "sync", "7089 aliante", "tuscano", "4425 rome", "4425 rome blvd 111",
+            "spanish ridge 89113", "xander", "loreto", "marlowe", "mera"
+        ]
+        let tPicker = Date()
+        var totalHits = 0
+        for q in pickerQueries { totalHits += searchIndex.matching(q).count }
+        let pickerTotalMs = Date().timeIntervalSince(tPicker) * 1000.0
+        let pickerAvgMs = pickerTotalMs / Double(pickerQueries.count)
+
+        let manifestStops = (0..<150).map { i -> DeliveryStop in
+            let comm = directoryCommunities[(i * 13) % directoryCommunities.count]
+            return DeliveryStop(id: "bench-\(i)", sequence: i + 1, address: comm.address, unit: "\(100 + (i % 50))")
+        }
+        let tPlan = Date()
+        let benchPlan = ApartmentRoutePlan.make(stops: manifestStops, directory: dirIndex)
+        let planMs = Date().timeIntervalSince(tPlan) * 1000.0
+        XCTAssertFalse(benchPlan.groups.isEmpty)
+
+        // Bloom Apartment Homes (largest ~1,120-pin community): filter + 10 stop door matches
+        let bloomComm = try XCTUnwrap(directoryCommunities.first(where: { $0.name.localizedCaseInsensitiveContains("Bloom") }))
+        let bloomRaw = sel.placeStore.places(in: bloomComm.id)
+        let tBloom = Date()
+        let bloomFiltered = PublicCatalogSupplement.filterIndexedPlaces(bloomRaw, policy: policy, basePlaces: [])
+        for idx in 0..<10 {
+            let sample = bloomFiltered[idx % max(1, bloomFiltered.count)]
+            let stop = DeliveryStop(id: "bloom-s-\(idx)", sequence: idx + 1, address: sample.address, unit: sample.unit)
+            _ = ApartmentDoorMatch.resolve(stop: stop, communityID: bloomComm.id, places: bloomFiltered,
+                                           communityAddresses: bloomComm.matchingAddresses)
+        }
+        let bloomMs = Date().timeIntervalSince(tBloom) * 1000.0
+
+        print(String(format: "LATENCY BENCH (Release, %d communities, %d Bloom pins): applyingIndexed=%.1fms | directory=%.1fms | buildIndexes=%.1fms | picker20=%.2fms (avg %.2fms, hits=%d) | plan150=%.2fms | bloomFilter+10Doors=%.2fms",
+                     directoryCommunities.count, bloomFiltered.count,
+                     applyMs, dirMs, idxMs, pickerTotalMs, pickerAvgMs, totalHits, planMs, bloomMs))
+        XCTAssertLessThan(applyMs, 500.0, "Startup applyingIndexed too slow")
+        XCTAssertLessThan(dirMs, 200.0, "PersonalCommunityDirectory.applying too slow")
+        XCTAssertLessThan(pickerAvgMs, 5.0, "CommunityPicker avg keystroke latency too slow")
+        XCTAssertLessThan(planMs, 100.0, "150-stop ApartmentRoutePlan.make too slow")
+        XCTAssertLessThan(bloomMs, 100.0, "Bloom filter + 10 door matches too slow")
+
         let fpEnd = jetsamFootprintMB()
         print(String(format: "ALL LIVE WAVE 36 CHECKS PASSED in %.2fs | final phys_footprint=%.1f MB peak=%.1f MB",
                      Date().timeIntervalSince(t0), fpEnd.current, fpEnd.peak))

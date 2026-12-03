@@ -29,6 +29,10 @@ public enum PublicCatalogSupplement {
     /// Personal-only community IDs are reserved by the caller, without copying
     /// any personal records into this source catalog.
     public static func applying(_ supplement: LocalDataPack, to base: LocalDataPack?, reservingCommunityIDs: Set<String> = []) -> LocalDataPack {
+        applyingCore(supplement, to: base, reservingCommunityIDs: reservingCommunityIDs).pack
+    }
+
+    private static func applyingCore(_ supplement: LocalDataPack, to base: LocalDataPack?, reservingCommunityIDs: Set<String> = []) -> (pack: LocalDataPack, admittedAddressKeys: [String: Set<String>], usableSourceIDs: Set<String>) {
         var result = base ?? supplement
         if base == nil {
             result.catalog.communities = []; result.catalog.sources = []
@@ -37,23 +41,41 @@ public enum PublicCatalogSupplement {
             result.catalog.unitFloorReferences = nil
             result.places = []; result.paths = []
         }
-        let baseCommunities = Dictionary(result.catalog.communities.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var baseCommunityIndexByID: [String: Int] = [:]
+        baseCommunityIndexByID.reserveCapacity(result.catalog.communities.count)
+        for (idx, community) in result.catalog.communities.enumerated() {
+            if baseCommunityIndexByID[community.id] == nil { baseCommunityIndexByID[community.id] = idx }
+        }
         let baseSources = Dictionary(result.catalog.sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let publicSources = Dictionary(supplement.catalog.sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let conflictingSources: Set<String> = Set(supplement.catalog.sources.compactMap { source in
             guard let existing = baseSources[source.id], existing != source else { return nil }
             return source.id
         })
+        let usableSourceIDs = Set(publicSources.keys).subtracting(conflictingSources)
         func usableSources(_ ids: [String]) -> Bool {
-            !ids.isEmpty && ids.allSatisfy { publicSources[$0] != nil && !conflictingSources.contains($0) }
+            !ids.isEmpty && ids.allSatisfy(usableSourceIDs.contains)
         }
         var addressOwners: [String: Set<String>] = [:]
-        for community in result.catalog.communities + supplement.catalog.communities {
+        addressOwners.reserveCapacity((result.catalog.communities.count + supplement.catalog.communities.count) * 2)
+        for community in result.catalog.communities {
             for address in community.matchingAddresses {
                 addressOwners[LocalSearch.addressKey(address), default: []].insert(community.id)
             }
         }
+        for community in supplement.catalog.communities {
+            for address in community.matchingAddresses {
+                addressOwners[LocalSearch.addressKey(address), default: []].insert(community.id)
+            }
+        }
+        let supplementScopeZIPSet = Set(supplement.catalog.scopeZIPs)
+        var resultScopeZIPSet = Set(result.catalog.scopeZIPs)
+        let exceptionsByCommunityID = Dictionary(
+            (supplement.catalog.deliveryAreaExceptions ?? []).map { ($0.communityID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         var admitted: [String: Community] = [:]
+        admitted.reserveCapacity(supplement.catalog.communities.count)
         var neededSources = Set<String>()
         for publishedCommunity in supplement.catalog.communities {
             var community = publishedCommunity
@@ -64,7 +86,8 @@ public enum PublicCatalogSupplement {
                 // Optional amenity provenance cannot suppress independent property mapping.
                 community.digitalLocker = nil
             }
-            if var existing = baseCommunities[community.id] {
+            if let existingIndex = baseCommunityIndexByID[community.id] {
+                var existing = result.catalog.communities[existingIndex]
                 guard LocalSearch.addressKey(existing.address) == key else { continue }
                 var changed = false
                 // An imported/private value always wins. Only fill absent same-property evidence.
@@ -73,23 +96,25 @@ public enum PublicCatalogSupplement {
                     existing.digitalLocker = locker; changed = true
                     neededSources.formUnion(locker.allSourceIDs)
                 }
-                if existing.coordinate == nil, let area = community.coordinate, area.isValid,
-                   result.catalog.communities.contains(where: { $0.id == community.id }) {
+                if existing.coordinate == nil, let area = community.coordinate, area.isValid {
                     // Project only an absent area and its provenance. The imported
                     // generation, owner coordinates, doors and identities stay intact.
                     existing.latitude = area.latitude; existing.longitude = area.longitude
                     changed = true
                 }
-                var streets = Set(existing.matchingAddresses.map { LocalSearch.addressKey($0) })
-                for address in community.deliveryAddresses ?? [] where addressOwners[LocalSearch.addressKey(address)]?.count == 1 {
-                    if streets.insert(LocalSearch.addressKey(address)).inserted {
-                        existing.deliveryAddresses = (existing.deliveryAddresses ?? []) + [address]
-                        changed = true
+                if let aliases = community.deliveryAddresses, !aliases.isEmpty {
+                    var streets = Set(existing.matchingAddresses.map { LocalSearch.addressKey($0) })
+                    for address in aliases {
+                        let aliasKey = LocalSearch.addressKey(address)
+                        if addressOwners[aliasKey]?.count == 1, streets.insert(aliasKey).inserted {
+                            existing.deliveryAddresses = (existing.deliveryAddresses ?? []) + [address]
+                            changed = true
+                        }
                     }
                 }
-                if changed, let index = result.catalog.communities.firstIndex(where: { $0.id == community.id }) {
+                if changed {
                     for id in community.sourceIDs where !existing.sourceIDs.contains(id) { existing.sourceIDs.append(id) }
-                    result.catalog.communities[index] = existing
+                    result.catalog.communities[existingIndex] = existing
                     neededSources.formUnion(community.sourceIDs)
                 }
                 admitted[community.id] = existing
@@ -99,27 +124,41 @@ public enum PublicCatalogSupplement {
                 admitted[community.id] = community
                 neededSources.formUnion(community.sourceIDs)
                 neededSources.formUnion(community.digitalLocker?.allSourceIDs ?? [])
-                for zip in [community.zip] + (community.countyZIPs ?? []) where
-                    supplement.catalog.scopeZIPs.contains(zip) && !result.catalog.scopeZIPs.contains(zip) {
-                    result.catalog.scopeZIPs.append(zip)
+                if supplementScopeZIPSet.contains(community.zip) && resultScopeZIPSet.insert(community.zip).inserted {
+                    result.catalog.scopeZIPs.append(community.zip)
                 }
-                if let exception = supplement.catalog.deliveryAreaExceptions?.first(where: { $0.communityID == community.id }) {
+                if let countyZIPs = community.countyZIPs {
+                    for zip in countyZIPs where supplementScopeZIPSet.contains(zip) && resultScopeZIPSet.insert(zip).inserted {
+                        result.catalog.scopeZIPs.append(zip)
+                    }
+                }
+                if let exception = exceptionsByCommunityID[community.id] {
                     result.catalog.deliveryAreaExceptions = (result.catalog.deliveryAreaExceptions ?? []) + [exception]
                 }
             }
         }
         let admittedAddressKeys = admitted.mapValues { Set($0.matchingAddresses.map { LocalSearch.addressKey($0) }) }
-        var pointIDs = Set(result.places.map(\.id))
-        let existingIdentities = Set(result.places.map(PinIdentity.init))
-        for point in supplement.places {
-            guard let community = admitted[point.communityID], usableSources(point.sourceIDs),
-                  !pointIDs.contains(point.id),
-                  admittedAddressKeys[community.id]?.contains(LocalSearch.addressKey(point.address)) == true,
-                  (point.referenceAddresses ?? []).allSatisfy({ admittedAddressKeys[community.id]?.contains(LocalSearch.addressKey($0)) == true }),
-                  !existingIdentities.contains(PinIdentity(point)) else { continue }
-            result.places.append(point)
-            pointIDs.insert(point.id)
-            neededSources.formUnion(point.sourceIDs)
+        if !supplement.places.isEmpty {
+            var pointIDs = Set(result.places.map(\.id))
+            let checkIdentities = !result.places.isEmpty
+            let existingIdentities = checkIdentities ? Set(result.places.map(PinIdentity.init)) : []
+            var placeAddressKeyCache: [String: String] = [:]
+            func placeKey(_ raw: String) -> String {
+                if let cached = placeAddressKeyCache[raw] { return cached }
+                let k = LocalSearch.addressKey(raw)
+                placeAddressKeyCache[raw] = k
+                return k
+            }
+            for point in supplement.places {
+                guard let community = admitted[point.communityID], usableSources(point.sourceIDs),
+                      !pointIDs.contains(point.id),
+                      admittedAddressKeys[community.id]?.contains(placeKey(point.address)) == true,
+                      (point.referenceAddresses ?? []).allSatisfy({ admittedAddressKeys[community.id]?.contains(placeKey($0)) == true }),
+                      (!checkIdentities || !existingIdentities.contains(PinIdentity(point))) else { continue }
+                result.places.append(point)
+                pointIDs.insert(point.id)
+                neededSources.formUnion(point.sourceIDs)
+            }
         }
         // Only index places referenced by unitBuildingAssociations instead of copying all 355k+ places into two huge Dictionaries.
         let publicAssociations = supplement.catalog.unitBuildingAssociations ?? []
@@ -137,77 +176,86 @@ public enum PublicCatalogSupplement {
             }
         }
         var associations = result.catalog.unitBuildingAssociations ?? []
-        let baseAssociationKeysByID = Dictionary(associations.map { ($0.id, associationKey($0)) }, uniquingKeysWith: { first, _ in first })
-        var associationIDs = Set(associations.map(\.id))
-        var associationKeys = Set(associations.map(associationKey))
-        let indexesByKey = Dictionary(grouping: associations.indices, by: { associationKey(associations[$0]) })
-        let publicKeyCounts = Dictionary(grouping: publicAssociations, by: associationKey).mapValues(\.count)
-        for a in publicAssociations {
-            guard let community = admitted[a.communityID], usableSources(a.sourceIDs),
-                  publicKeyCounts[associationKey(a)] == 1,
-                  admittedAddressKeys[community.id]?.contains(LocalSearch.addressKey(a.address)) == true else { continue }
-            if let existingKey = baseAssociationKeysByID[a.id], existingKey != associationKey(a) { continue }
-            if let referenceID = a.referencePlaceID {
-                guard let reference = placesByID[referenceID], let published = publicPlacesByID[referenceID],
-                      usableSources(published.sourceIDs), reference.matchesBuildingAssociation(a), published.matchesBuildingAssociation(a),
-                      reference.coordinate == published.coordinate, reference.referenceKind == published.referenceKind,
-                      reference.estimatedHorizontalUncertaintyM == published.estimatedHorizontalUncertaintyM,
-                      reference.mapLabelOccurrenceID == published.mapLabelOccurrenceID,
-                      reference.referenceAddresses == published.referenceAddresses,
-                      Set(reference.sourceIDs) == Set(published.sourceIDs) else { continue }
-            }
-            if let indexes = indexesByKey[associationKey(a)] {
-                guard indexes.count == 1, let index = indexes.first else { continue }
-                var existing = associations[index]
-                guard existing.building == a.building,
-                      existing.referencePlaceID == nil || existing.referencePlaceID == a.referencePlaceID,
-                      existing.mapFloor == nil || existing.mapFloor == a.mapFloor,
-                      existing.sourceUnitID == nil || existing.sourceUnitID == a.sourceUnitID,
-                      existing.historicalLegalAlias == nil || existing.historicalLegalAlias == a.historicalLegalAlias,
-                      existing.historicalFloor == nil || existing.historicalFloor == a.historicalFloor else { continue }
-                // Missing reviewed metadata is projected in memory only. An
-                // existing value, identity, source or stored generation wins.
-                let before = existing
-                if existing.referencePlaceID == nil { existing.referencePlaceID = a.referencePlaceID }
-                if existing.mapFloor == nil { existing.mapFloor = a.mapFloor }
-                if existing.sourceUnitID == nil { existing.sourceUnitID = a.sourceUnitID }
-                if existing.historicalLegalAlias == nil { existing.historicalLegalAlias = a.historicalLegalAlias }
-                if existing.historicalFloor == nil { existing.historicalFloor = a.historicalFloor }
-                if existing != before {
-                    for id in a.sourceIDs where !existing.sourceIDs.contains(id) { existing.sourceIDs.append(id) }
-                    associations[index] = existing; neededSources.formUnion(a.sourceIDs)
+        if !publicAssociations.isEmpty {
+            let baseAssociationKeysByID = Dictionary(associations.map { ($0.id, associationKey($0)) }, uniquingKeysWith: { first, _ in first })
+            var associationIDs = Set(associations.map(\.id))
+            var associationKeys = Set(associations.map(associationKey))
+            let indexesByKey = Dictionary(grouping: associations.indices, by: { associationKey(associations[$0]) })
+            let publicKeyCounts = Dictionary(grouping: publicAssociations, by: associationKey).mapValues(\.count)
+            for a in publicAssociations {
+                let key = associationKey(a)
+                guard let community = admitted[a.communityID], usableSources(a.sourceIDs),
+                      publicKeyCounts[key] == 1,
+                      admittedAddressKeys[community.id]?.contains(LocalSearch.addressKey(a.address)) == true else { continue }
+                if let existingKey = baseAssociationKeysByID[a.id], existingKey != key { continue }
+                if let referenceID = a.referencePlaceID {
+                    guard let reference = placesByID[referenceID], let published = publicPlacesByID[referenceID],
+                          usableSources(published.sourceIDs), reference.matchesBuildingAssociation(a), published.matchesBuildingAssociation(a),
+                          reference.coordinate == published.coordinate, reference.referenceKind == published.referenceKind,
+                          reference.estimatedHorizontalUncertaintyM == published.estimatedHorizontalUncertaintyM,
+                          reference.mapLabelOccurrenceID == published.mapLabelOccurrenceID,
+                          reference.referenceAddresses == published.referenceAddresses,
+                          Set(reference.sourceIDs) == Set(published.sourceIDs) else { continue }
                 }
-                continue
+                if let indexes = indexesByKey[key] {
+                    guard indexes.count == 1, let index = indexes.first else { continue }
+                    var existing = associations[index]
+                    guard existing.building == a.building,
+                          existing.referencePlaceID == nil || existing.referencePlaceID == a.referencePlaceID,
+                          existing.mapFloor == nil || existing.mapFloor == a.mapFloor,
+                          existing.sourceUnitID == nil || existing.sourceUnitID == a.sourceUnitID,
+                          existing.historicalLegalAlias == nil || existing.historicalLegalAlias == a.historicalLegalAlias,
+                          existing.historicalFloor == nil || existing.historicalFloor == a.historicalFloor else { continue }
+                    // Missing reviewed metadata is projected in memory only. An
+                    // existing value, identity, source or stored generation wins.
+                    let before = existing
+                    if existing.referencePlaceID == nil { existing.referencePlaceID = a.referencePlaceID }
+                    if existing.mapFloor == nil { existing.mapFloor = a.mapFloor }
+                    if existing.sourceUnitID == nil { existing.sourceUnitID = a.sourceUnitID }
+                    if existing.historicalLegalAlias == nil { existing.historicalLegalAlias = a.historicalLegalAlias }
+                    if existing.historicalFloor == nil { existing.historicalFloor = a.historicalFloor }
+                    if existing != before {
+                        for id in a.sourceIDs where !existing.sourceIDs.contains(id) { existing.sourceIDs.append(id) }
+                        associations[index] = existing; neededSources.formUnion(a.sourceIDs)
+                    }
+                    continue
+                }
+                guard !associationIDs.contains(a.id), !associationKeys.contains(key) else { continue }
+                associations.append(a); associationIDs.insert(a.id); associationKeys.insert(key)
+                neededSources.formUnion(a.sourceIDs)
             }
-            guard !associationIDs.contains(a.id), !associationKeys.contains(associationKey(a)) else { continue }
-            associations.append(a); associationIDs.insert(a.id); associationKeys.insert(associationKey(a))
-            neededSources.formUnion(a.sourceIDs)
+            if !associations.isEmpty { result.catalog.unitBuildingAssociations = associations }
         }
-        if !associations.isEmpty { result.catalog.unitBuildingAssociations = associations }
-        var floorReferences = result.catalog.unitFloorReferences ?? []
-        var floorIDs = Set(floorReferences.map(\.id))
-        func floorKey(_ r: UnitFloorReference) -> String {
-            [r.communityID, LocalSearch.addressKey(r.address), LocalSearch.normalized(r.unit)].joined(separator: "|")
+        let publicFloorReferences = supplement.catalog.unitFloorReferences ?? []
+        if !publicFloorReferences.isEmpty {
+            var floorReferences = result.catalog.unitFloorReferences ?? []
+            var floorIDs = Set(floorReferences.map(\.id))
+            func floorKey(_ r: UnitFloorReference) -> String {
+                [r.communityID, LocalSearch.addressKey(r.address), LocalSearch.normalized(r.unit)].joined(separator: "|")
+            }
+            var floorKeys = Set(floorReferences.map(floorKey))
+            for reference in publicFloorReferences {
+                let key = floorKey(reference)
+                guard let community = admitted[reference.communityID], usableSources(reference.sourceIDs),
+                      !floorIDs.contains(reference.id), !floorKeys.contains(key),
+                      admittedAddressKeys[community.id]?.contains(LocalSearch.addressKey(reference.address)) == true else { continue }
+                floorReferences.append(reference); floorIDs.insert(reference.id); floorKeys.insert(key)
+                neededSources.formUnion(reference.sourceIDs)
+            }
+            if !floorReferences.isEmpty { result.catalog.unitFloorReferences = floorReferences }
         }
-        var floorKeys = Set(floorReferences.map(floorKey))
-        for reference in supplement.catalog.unitFloorReferences ?? [] {
-            guard let community = admitted[reference.communityID], usableSources(reference.sourceIDs),
-                  !floorIDs.contains(reference.id), !floorKeys.contains(floorKey(reference)),
-                  admittedAddressKeys[community.id]?.contains(LocalSearch.addressKey(reference.address)) == true else { continue }
-            floorReferences.append(reference); floorIDs.insert(reference.id); floorKeys.insert(floorKey(reference))
-            neededSources.formUnion(reference.sourceIDs)
-        }
-        if !floorReferences.isEmpty { result.catalog.unitFloorReferences = floorReferences }
-        var pathIDs = Set(result.paths.map(\.id))
-        for path in supplement.paths {
-            guard admitted[path.communityID] != nil, !path.confirmed, !pathIDs.contains(path.id), usableSources(path.sourceIDs) else { continue }
-            result.paths.append(path); pathIDs.insert(path.id)
-            neededSources.formUnion(path.sourceIDs)
+        if !supplement.paths.isEmpty {
+            var pathIDs = Set(result.paths.map(\.id))
+            for path in supplement.paths {
+                guard admitted[path.communityID] != nil, !path.confirmed, !pathIDs.contains(path.id), usableSources(path.sourceIDs) else { continue }
+                result.paths.append(path); pathIDs.insert(path.id)
+                neededSources.formUnion(path.sourceIDs)
+            }
         }
         for source in supplement.catalog.sources where neededSources.contains(source.id) && baseSources[source.id] == nil {
             result.catalog.sources.append(source)
         }
-        return result
+        return (result, admittedAddressKeys, usableSourceIDs)
     }
 
     /// Lightweight metadata-only supplement for SQLite-indexed public catalogs.
@@ -222,35 +270,11 @@ public enum PublicCatalogSupplement {
                                        reservingCommunityIDs: Set<String> = [],
                                        resolveReferencePlace: (String) -> Place? = { _ in nil }) -> (pack: LocalDataPack, policy: IndexedPolicy) {
         let emptyPlacesPack = LocalDataPack(catalog: catalog, places: [], paths: paths)
-        var result = applying(emptyPlacesPack, to: base, reservingCommunityIDs: reservingCommunityIDs)
-        // Recompute the exact per-community street admission table + usable source IDs so lazy
-        // SQLite place reads enforce the exact same admission rules as `applying(_:to:)`.
-        let baseSources = Dictionary((base?.catalog.sources ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let publicSources = Dictionary(catalog.sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let conflictingSources: Set<String> = Set(catalog.sources.compactMap { source -> String? in
-            guard let existing = baseSources[source.id], existing != source else { return nil }
-            return source.id
-        })
-        let usableSourceIDs = Set(publicSources.keys).subtracting(conflictingSources)
-
-        let baseCommunities = Dictionary((base?.catalog.communities ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let publicCommunitiesByID = Dictionary(catalog.communities.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var addressOwners: [String: Set<String>] = [:]
-        for community in (base?.catalog.communities ?? []) + catalog.communities {
-            for address in community.matchingAddresses {
-                addressOwners[LocalSearch.addressKey(address), default: []].insert(community.id)
-            }
-        }
-        var admittedAddressKeys: [String: Set<String>] = [:]
-        for community in result.catalog.communities {
-            if let pub = publicCommunitiesByID[community.id] {
-                let key = LocalSearch.addressKey(pub.address)
-                guard !key.isEmpty, addressOwners[key]?.count == 1,
-                      !pub.sourceIDs.isEmpty, pub.sourceIDs.allSatisfy(usableSourceIDs.contains) else { continue }
-                if baseCommunities[pub.id] == nil, reservingCommunityIDs.contains(pub.id) { continue }
-                admittedAddressKeys[community.id] = Set(community.matchingAddresses.map { LocalSearch.addressKey($0) })
-            }
-        }
+        var (result, admittedAddressKeys, usableSourceIDs) = applyingCore(
+            emptyPlacesPack,
+            to: base,
+            reservingCommunityIDs: reservingCommunityIDs
+        )
         // Preserve any sources needed by lazy public places (since emptyPlacesPack had 0 places).
         let existingSourceIDs = Set(result.catalog.sources.map(\.id))
         for source in catalog.sources where usableSourceIDs.contains(source.id) && !existingSourceIDs.contains(source.id) {
@@ -264,9 +288,10 @@ public enum PublicCatalogSupplement {
             var associationKeys = Set(associations.map(associationKey))
             let publicKeyCounts = Dictionary(grouping: publicAssociations, by: associationKey).mapValues(\.count)
             for a in publicAssociations {
+                let key = associationKey(a)
                 guard let referenceID = a.referencePlaceID,
-                      !associationIDs.contains(a.id), !associationKeys.contains(associationKey(a)),
-                      publicKeyCounts[associationKey(a)] == 1,
+                      !associationIDs.contains(a.id), !associationKeys.contains(key),
+                      publicKeyCounts[key] == 1,
                       admittedAddressKeys[a.communityID]?.contains(LocalSearch.addressKey(a.address)) == true,
                       !a.sourceIDs.isEmpty, a.sourceIDs.allSatisfy(usableSourceIDs.contains),
                       let published = resolveReferencePlace(referenceID),
@@ -281,7 +306,7 @@ public enum PublicCatalogSupplement {
                           existingRef.referenceAddresses == published.referenceAddresses,
                           Set(existingRef.sourceIDs) == Set(published.sourceIDs) else { continue }
                 }
-                associations.append(a); associationIDs.insert(a.id); associationKeys.insert(associationKey(a))
+                associations.append(a); associationIDs.insert(a.id); associationKeys.insert(key)
             }
             if !associations.isEmpty { result.catalog.unitBuildingAssociations = associations }
         }
@@ -290,18 +315,27 @@ public enum PublicCatalogSupplement {
 
     public static func filterIndexedPlaces(_ places: [Place], policy: IndexedPolicy, basePlaces: [Place]) -> [Place] {
         guard !places.isEmpty else { return [] }
-        let baseIDs = Set(basePlaces.map(\.id))
-        let baseIdentities = Set(basePlaces.map(PinIdentity.init))
-        var seenIDs = baseIDs
+        var seenIDs = Set<String>()
+        seenIDs.reserveCapacity(basePlaces.count + places.count)
+        for p in basePlaces { seenIDs.insert(p.id) }
+        let checkIdentities = !basePlaces.isEmpty
+        let baseIdentities = checkIdentities ? Set(basePlaces.map(PinIdentity.init)) : []
+        var addressKeyCache: [String: String] = [:]
+        func cachedAddressKey(_ raw: String) -> String {
+            if let cached = addressKeyCache[raw] { return cached }
+            let key = LocalSearch.addressKey(raw)
+            addressKeyCache[raw] = key
+            return key
+        }
         var out: [Place] = []
         out.reserveCapacity(places.count)
         for point in places {
             guard let allowed = policy.admittedAddressKeys[point.communityID],
                   !point.sourceIDs.isEmpty, point.sourceIDs.allSatisfy(policy.usableSourceIDs.contains),
                   !seenIDs.contains(point.id),
-                  allowed.contains(LocalSearch.addressKey(point.address)),
-                  (point.referenceAddresses ?? []).allSatisfy({ allowed.contains(LocalSearch.addressKey($0)) }),
-                  !baseIdentities.contains(PinIdentity(point)) else { continue }
+                  allowed.contains(cachedAddressKey(point.address)),
+                  (point.referenceAddresses ?? []).allSatisfy({ allowed.contains(cachedAddressKey($0)) }),
+                  (!checkIdentities || !baseIdentities.contains(PinIdentity(point))) else { continue }
             seenIDs.insert(point.id)
             out.append(point)
         }

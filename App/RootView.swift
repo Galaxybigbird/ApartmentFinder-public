@@ -60,7 +60,7 @@ struct RootView: View {
         .onChange(of: importingPack) { _, requested in SyntheticUIDiagnostics.packPickerChanged(requested) }
         #endif
         .sheet(item: $imports.request) { request in
-            ManifestImportView(documents: request.documents, sharing: false, communities: store.communities, rules: store.personal.apartmentRules, save: { document in
+            ManifestImportView(documents: request.documents, sharing: false, communities: store.communities, directoryIndex: store.directoryIndex, rules: store.personal.apartmentRules, save: { document in
                 try imports.commit(document, store: store)
             }, cancel: { imports.cancel() }, discard: request.shared == nil ? nil : { imports.discardPending() })
             #if DEBUG
@@ -119,18 +119,17 @@ private struct FinderView: View {
     private enum SearchField: Hashable { case address, unit, building }
     @FocusState private var focusedField: SearchField?
     private var community: Community? {
-        if let selected { return FinderSearch.community(for: selected, in: store.communities) }
-        return store.communities.first { $0.id == communityID }
+        store.finderCommunity(for: selected, communityID: communityID)
     }
     private var communityPlaces: [Place] {
-        guard let community else { return [] }
-        let streets = Set(community.matchingAddresses.map { LocalSearch.addressKey($0) })
-        return store.places(in: communityID).filter { $0.referenceKind == nil && streets.contains(LocalSearch.addressKey($0.address)) }
+        store.finderPlaces(for: community, communityID: communityID)
     }
     private var communityPaths: [PathSegment] {
-        if let community, let owner = store.communities.first(where: { $0.id == communityID }),
-           !owner.matchingAddresses.contains(where: { LocalSearch.addressKey($0) == LocalSearch.addressKey(community.address) }) { return [] }
-        return store.paths.filter { $0.communityID == communityID }
+        if let community, let owner = store.community(id: communityID) {
+            let targetKey = LocalSearch.addressKey(community.address)
+            if !owner.matchingAddresses.contains(where: { LocalSearch.addressKey($0) == targetKey }) { return [] }
+        }
+        return store.paths(in: communityID)
     }
     var body: some View {
         NavigationStack {
@@ -281,7 +280,7 @@ private struct FinderView: View {
             .onAppear {
                 if !initialized {
                     initialized = true
-                    let ordered = FinderCommunityOrder.ordered(store.communities)
+                    let ordered = store.orderedCommunities
                     let initial = ordered.first { $0.id == "pace" } ?? ordered.first
                     communityID = initial?.id; address = initial?.address ?? ""
                 }
@@ -344,7 +343,7 @@ private struct FinderView: View {
         if searched { matches = store.search(address: address, unit: unit, building: building) }
         selected = currentSelection
         if let selected { communityID = selected.communityID }
-        else if !store.communities.contains(where: { $0.id == communityID }) { communityID = nil }
+        else if store.community(id: communityID) == nil { communityID = nil }
 
         if targetChanged || usedPathChanged {
             let wasNavigating = navigation.active
@@ -386,7 +385,7 @@ private struct FinderView: View {
             matches: searched ? matches : nil, searchCommunityID: searched ? communityID : nil)
         selected = current.selected; communityID = current.communityID
         if address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            address = store.communities.first { $0.id == communityID }?.address ?? ""
+            address = store.community(id: communityID)?.address ?? ""
         }
         navigation.clearPreview()
         routeDestination = nil; publicDestination = nil; onlineLookup = false
@@ -601,7 +600,7 @@ struct CommunityPicker: View {
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
                 .padding(.horizontal)
                 .padding(.vertical, 8)
-                List(FinderCommunityOrder.ordered(FinderSearch.communities(matching: search, in: store.communities))) { community in
+                List(store.matchingCommunities(for: search)) { community in
                     Button { choose(community); dismiss() } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(community.name).font(.headline)
@@ -630,7 +629,7 @@ struct LocalRoutePlanner: View {
     @State private var mode = TravelMode.walk
     @State private var start = ""
     @State private var error = ""
-    private var paths: [PathSegment] { store.paths.filter { $0.communityID == destination.communityID } }
+    private var paths: [PathSegment] { store.paths(in: destination.communityID) }
     private var nodes: [GraphNode] { graphNodes(paths: paths,mode: mode) }
     private var target: Place? {
         if mode == .walk { return destination }

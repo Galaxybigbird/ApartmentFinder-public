@@ -168,7 +168,7 @@ private struct CoverageDetail: View {
                 }
             }
             Section("Paths") {
-                ForEach(store.paths.filter { $0.communityID == community.id }) { path in
+                ForEach(store.paths(in: community.id)) { path in
                     Button { editPath(path) } label: {
                         VStack(alignment: .leading) {
                             Text("\(path.mode.rawValue.capitalized) · \(Int(Geometry.length(path.coordinates))) m")
@@ -179,7 +179,7 @@ private struct CoverageDetail: View {
                 }
             }
             Section("Personal pins") {
-                ForEach(store.personal.places.filter { $0.communityID == community.id }) { place in
+                ForEach(store.personalPlaces(in: community.id)) { place in
                     Button { editPin(place) } label: { PlaceRow(place: place) }.buttonStyle(.plain)
                 }
             }

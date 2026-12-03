@@ -9,7 +9,7 @@ struct PinEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var observed = false
     @State private var error = ""
-    private var paths: [PathSegment] { store.paths.filter { $0.communityID == place.communityID } }
+    private var paths: [PathSegment] { store.paths(in: place.communityID) }
     private var nodes: [GraphNode] { graphNodes(paths: paths.filter(\.confirmed)) }
     var body: some View {
         NavigationStack {
@@ -110,7 +110,7 @@ struct PathEditor: View {
     @State private var addMode = false
     @State private var confirmed = false
     @State private var error = ""
-    private var existingNodes: [GraphNode] { graphNodes(paths: store.paths.filter { $0.communityID == path.communityID && $0.id != path.id }) }
+    private var existingNodes: [GraphNode] { graphNodes(paths: store.paths(in: path.communityID).filter { $0.id != path.id }) }
     private var markers: [Place] {
         path.coordinates.enumerated().map { index,coordinate in
             Place(id: "vertex-\(index)",communityID: path.communityID,address: "",unit: "\(index+1)",kind: .unitPosition,verification: .sourceMapped,coordinate: coordinate)
@@ -120,7 +120,7 @@ struct PathEditor: View {
         NavigationStack {
             Form {
                 Section {
-                    CommunityMap(places: markers,paths: store.paths.filter { $0.communityID == path.communityID && $0.id != path.id },
+                    CommunityMap(places: markers,paths: store.paths(in: path.communityID).filter { $0.id != path.id },
                                  route: path.coordinates,selectedID: "vertex-\(selectedVertex)",offline: offline,
                                  onSelect: { id in selectedVertex = Int(id.replacingOccurrences(of: "vertex-",with: "")) ?? 0 },
                                  onPosition: { coordinate in

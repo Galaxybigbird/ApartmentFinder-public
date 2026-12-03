@@ -23,8 +23,12 @@ final class AppStore: ObservableObject {
     @Published private(set) var publicCatalogUpdateStatus = "Pin data is available offline."
     @Published private(set) var canRollbackPublicCatalog = false
     @Published private(set) var publicCatalogDataRevision: UInt64 = 0
-    @Published private(set) var personal = PersonalBackup()
-    @Published private(set) var apartmentPlan = ApartmentRoutePlan.make(stops: [], communities: [])
+    @Published private(set) var personal = PersonalBackup() {
+        didSet { syncPersonalFastLookups() }
+    }
+    @Published private(set) var apartmentPlan = ApartmentRoutePlan.make(stops: [], communities: []) {
+        didSet { syncApartmentGroupLookup() }
+    }
     @Published var errorMessage: String?
     @Published var selectedCommunityID: String?
     @Published private(set) var deliveryCompletionPending = false
@@ -43,6 +47,30 @@ final class AppStore: ObservableObject {
     private var scopedBuildingAssociations: [String: [UnitBuildingAssociation]] = [:]
     private struct DoorMatchKey: Hashable { let groupID: String; let stop: DeliveryStop }
     private var cachedDoorMatches: [DoorMatchKey: ApartmentDoorMatch] = [:]
+    private var cachedCommunities: [Community] = []
+    private var cachedCommunitiesByID: [String: Community] = [:]
+    private var cachedCommunitySearchIndex = FinderSearch.CommunityIndex(communities: [])
+    private var cachedDirectoryIndex = ApartmentRoutePlan.DirectoryIndex(communities: [])
+    private var cachedKnownApartmentAddresses: [String] = []
+    private var cachedAddressResolver = DeliveryAddress.Resolver(knownAddresses: [])
+    private var cachedPaths: [PathSegment] = []
+    private var cachedPathsByCommunity: [String: [PathSegment]] = [:]
+    private var cachedBasePlacesByCommunity: [String: [Place]] = [:]
+    private var cachedPersonalPlacesByCommunity: [String: [Place]] = [:]
+    private var cachedBasePlacesByID: [String: Place] = [:]
+    private var cachedPersonalPlacesByID: [String: Place] = [:]
+    private var cachedOverlayPlacesByID: [String: Place] = [:]
+    private var cachedBaseUnitPositionCount = 0
+    private var cachedOverlayUnitPositionCount = 0
+    private var cachedPackUnitPositionCount = 0
+    private var cachedVerifiedDoorCount = 0
+    private var apartmentGroupsByID: [String: ApartmentGroup] = [:]
+    private(set) var stopIDs: [String] = []
+    private var doorSelectionsByStopID: [String: String] = [:]
+    private var cachedCatalogOwnershipKey: String?
+    private var cachedCatalogOwnershipAddresses: [String] = []
+    private var cachedCatalogOwnershipAddressSet: Set<String> = []
+    private var cachedCatalogOwnershipResolver: DeliveryAddress.Resolver?
     private var context: ModelContext?
     private var container: ModelContainer?
     private var personalStorageWritable = false
@@ -62,11 +90,38 @@ final class AppStore: ObservableObject {
     private var lastPublicCatalogCheck: Date?
     var requiresPrivatePack: Bool { pack == nil && !catalogIndexingPending }
 
-    var communities: [Community] {
-        PersonalCommunityDirectory.applying(places: personal.places, rules: personal.apartmentRules,
-            to: pack?.catalog.communities ?? [])
+    var communities: [Community] { cachedCommunities }
+    var orderedCommunities: [Community] { cachedCommunitySearchIndex.orderedCommunities }
+    var directoryIndex: ApartmentRoutePlan.DirectoryIndex { cachedDirectoryIndex }
+    var knownApartmentAddresses: [String] { cachedKnownApartmentAddresses }
+    func community(id: String?) -> Community? { id.flatMap { cachedCommunitiesByID[$0] } }
+    func matchingCommunities(for query: String) -> [Community] { cachedCommunitySearchIndex.matching(query) }
+    func resolveAddress(_ address: String, unit: String = "") -> DeliveryAddress {
+        cachedAddressResolver.resolve(address, unit: unit)
     }
-    var knownApartmentAddresses: [String] { communities.flatMap(\.matchingAddresses) + personal.apartmentRules.map(\.address) + personal.apartmentRules.compactMap(\.matchingAddress) }
+    func finderCommunity(for place: Place?, communityID: String?) -> Community? {
+        if let place { return cachedCommunitySearchIndex.community(for: place) }
+        return community(id: communityID)
+    }
+    func finderPlaces(for community: Community?, communityID: String?) -> [Place] {
+        guard let community, let communityID else { return [] }
+        let streets = Set(community.matchingAddresses.map { LocalSearch.addressKey($0) })
+        var keyCache: [String: String] = [:]
+        return places(in: communityID).filter { place in
+            guard place.referenceKind == nil else { return false }
+            let key: String
+            if let cached = keyCache[place.address] { key = cached }
+            else { key = LocalSearch.addressKey(place.address); keyCache[place.address] = key }
+            return streets.contains(key)
+        }
+    }
+    func paths(in communityID: String?) -> [PathSegment] {
+        guard let communityID else { return [] }
+        return cachedPathsByCommunity[communityID] ?? []
+    }
+    func personalPlaces(in communityID: String) -> [Place] {
+        cachedPersonalPlacesByCommunity[communityID] ?? []
+    }
     var places: [Place] {
         guard let indexed = indexedPublicCatalog, let policy = indexedPolicy else { return mergedPlaces }
         let basePlaces = loadedBasePack?.places ?? []
@@ -79,38 +134,29 @@ final class AppStore: ObservableObject {
     }
     var unitPositionCount: Int {
         if let indexed = indexedPublicCatalog {
-            return indexed.placeStore.unitPositionCount +
-                indexedOverlayPlaces.filter { $0.kind == .unitPosition }.count +
-                (loadedBasePack?.places.filter { $0.kind == .unitPosition }.count ?? 0)
+            return indexed.placeStore.unitPositionCount + cachedOverlayUnitPositionCount + cachedBaseUnitPositionCount
         }
-        return pack?.places.filter { $0.kind == .unitPosition }.count ?? 0
+        return cachedPackUnitPositionCount
     }
-    var verifiedDoorCount: Int {
-        if indexedPublicCatalog != nil {
-            let base = loadedBasePack?.places.filter { $0.kind == .door && $0.verification == .fieldVerified } ?? []
-            let personalDoors = personal.places.filter { $0.kind == .door && $0.verification == .fieldVerified }
-            return LocalSearch.merged(seed: base, overrides: personalDoors).count
-        }
-        return mergedPlaces.filter { $0.kind == .door && $0.verification == .fieldVerified }.count
-    }
+    var verifiedDoorCount: Int { cachedVerifiedDoorCount }
     func placeCount(in communityID: String) -> Int {
         if let indexed = indexedPublicCatalog {
             let publicCount = (indexed.placeStore.communityCounts[communityID] ?? 0) +
                 (indexedOverlayByCommunity[communityID]?.count ?? 0)
-            let baseCount = loadedBasePack?.places.filter { $0.communityID == communityID }.count ?? 0
-            let personalCount = personal.places.filter { $0.communityID == communityID }.count
+            let baseCount = cachedBasePlacesByCommunity[communityID]?.count ?? 0
+            let personalCount = cachedPersonalPlacesByCommunity[communityID]?.count ?? 0
             return publicCount + baseCount + personalCount
         }
         return apartmentPlacesByCommunity[communityID]?.count ?? 0
     }
     func place(id: String) -> Place? {
-        if let personalMatch = personal.places.first(where: { $0.id == id }) { return personalMatch }
+        if let personalMatch = cachedPersonalPlacesByID[id] { return personalMatch }
         guard let indexed = indexedPublicCatalog, let policy = indexedPolicy else {
             return mergedPlaces.first { $0.id == id }
         }
-        if let baseMatch = loadedBasePack?.places.first(where: { $0.id == id }) { return baseMatch }
-        if let candidate = indexedOverlayPlaces.first(where: { $0.id == id }) ?? indexed.placeStore.place(id: id) {
-            let baseInCommunity = loadedBasePack?.places.filter { $0.communityID == candidate.communityID } ?? []
+        if let baseMatch = cachedBasePlacesByID[id] { return baseMatch }
+        if let candidate = cachedOverlayPlacesByID[id] ?? indexed.placeStore.place(id: id) {
+            let baseInCommunity = cachedBasePlacesByCommunity[candidate.communityID] ?? []
             return PublicCatalogSupplement.filterIndexedPlaces([candidate], policy: policy, basePlaces: baseInCommunity).first
         }
         return nil
@@ -122,28 +168,44 @@ final class AppStore: ObservableObject {
         guard let indexed = indexedPublicCatalog, let policy = indexedPolicy else {
             return apartmentPlacesByCommunity[communityID] ?? []
         }
-        if let cached = indexedPlaceCache[communityID] { return cached }
-        let basePlaces = loadedBasePack?.places.filter { $0.communityID == communityID } ?? []
-        let rawPublic = indexed.placeStore.places(in: communityID) + (indexedOverlayByCommunity[communityID] ?? [])
+        if let cached = indexedPlaceCache[communityID] {
+            if indexedPlaceCacheOrder.last != communityID,
+               let idx = indexedPlaceCacheOrder.firstIndex(of: communityID) {
+                indexedPlaceCacheOrder.remove(at: idx)
+                indexedPlaceCacheOrder.append(communityID)
+            }
+            return cached
+        }
+        let basePlaces = cachedBasePlacesByCommunity[communityID] ?? []
+        let overlayPlaces = indexedOverlayByCommunity[communityID] ?? []
+        let rawPublic = overlayPlaces.isEmpty
+            ? indexed.placeStore.places(in: communityID)
+            : indexed.placeStore.places(in: communityID) + overlayPlaces
         let filteredPublic = PublicCatalogSupplement.filterIndexedPlaces(rawPublic, policy: policy, basePlaces: basePlaces)
-        let personalInCommunity = personal.places.filter { $0.communityID == communityID }
-        let merged = LocalSearch.merged(seed: basePlaces + filteredPublic, overrides: personalInCommunity)
+        let personalInCommunity = cachedPersonalPlacesByCommunity[communityID] ?? []
+        let merged: [Place]
+        if basePlaces.isEmpty && personalInCommunity.isEmpty && overlayPlaces.isEmpty && Self.isSortedByID(filteredPublic) {
+            merged = filteredPublic
+        } else {
+            merged = LocalSearch.merged(seed: basePlaces + filteredPublic, overrides: personalInCommunity)
+        }
         indexedPlaceCache[communityID] = merged
         indexedPlaceCacheOrder.append(communityID)
-        if indexedPlaceCacheOrder.count > 24 {
+        if indexedPlaceCacheOrder.count > 64 {
             let evicted = indexedPlaceCacheOrder.removeFirst()
             indexedPlaceCache.removeValue(forKey: evicted)
         }
         return merged
     }
-    var paths: [PathSegment] {
-        var records = Dictionary((pack?.paths ?? []).map { ($0.id,$0) }, uniquingKeysWith: { _,last in last })
-        for path in personal.paths { records[path.id] = path }
-        return records.values.sorted { $0.id < $1.id }
+    private static func isSortedByID(_ places: [Place]) -> Bool {
+        guard places.count > 1 else { return true }
+        for i in 1..<places.count where places[i - 1].id > places[i].id { return false }
+        return true
     }
-    var selectedCommunity: Community? { communities.first { $0.id == selectedCommunityID } }
+    var paths: [PathSegment] { cachedPaths }
+    var selectedCommunity: Community? { community(id: selectedCommunityID) }
     var communityPlaces: [Place] { places(in: selectedCommunityID).filter { $0.referenceKind == nil } }
-    var communityPaths: [PathSegment] { paths.filter { $0.communityID == selectedCommunityID } }
+    var communityPaths: [PathSegment] { paths(in: selectedCommunityID) }
 
     init(storeURL: URL? = nil, resourceBundle: Bundle = .main, packDirectory: URL? = nil, loadPublicCatalog: Bool = true,
          publicCatalogStore: PublicCatalogUpdateStore? = nil, publicCatalogClient: PublicCatalogUpdateClient = PublicCatalogUpdateClient()) {
@@ -168,8 +230,29 @@ final class AppStore: ObservableObject {
             errorMessage = "Local storage could not be loaded: \(error.localizedDescription). Existing files were not replaced."
         }
         // Personal pins remain available even when neither seed-pack source can load.
+        syncPersonalFastLookups()
+        rebuildCommunityCaches()
+        rebuildPathCaches()
         rebuildPlaceIndex()
         rebuildApartmentPlan()
+    }
+    private func syncPersonalFastLookups() {
+        let nextStopIDs = personal.stops.map(\.id)
+        if nextStopIDs != stopIDs { stopIDs = nextStopIDs }
+        var selections: [String: String] = [:]
+        selections.reserveCapacity(personal.doorSelections.count)
+        for item in personal.doorSelections {
+            if selections[item.stopID] == nil { selections[item.stopID] = item.placeID }
+        }
+        doorSelectionsByStopID = selections
+    }
+    private func syncApartmentGroupLookup() {
+        var byID: [String: ApartmentGroup] = [:]
+        byID.reserveCapacity(apartmentPlan.groups.count)
+        for group in apartmentPlan.groups {
+            if byID[group.id] == nil { byID[group.id] = group }
+        }
+        apartmentGroupsByID = byID
     }
     private func document(_ key: String) throws -> StoredDocument? {
         guard let context else { throw CoreError("Local storage is unavailable.") }
@@ -266,6 +349,8 @@ final class AppStore: ObservableObject {
                             self.publicCatalogSupplement = fallback
                             self.pack = self.supplementedPack(self.loadedBasePack, with: fallback)
                             if self.loadedBasePack == nil { self.packStatus = "Public map catalog loaded" }
+                            self.rebuildCommunityCaches()
+                            self.rebuildPathCaches()
                             self.rebuildPlaceIndex()
                             self.rebuildApartmentPlan()
                         }
@@ -396,6 +481,10 @@ final class AppStore: ObservableObject {
         indexedPolicy = nil
         scopedApartmentPlaces.removeAll(keepingCapacity: false)
         cachedDoorMatches.removeAll(keepingCapacity: false)
+        cachedCatalogOwnershipKey = nil
+        cachedCatalogOwnershipAddresses.removeAll(keepingCapacity: false)
+        cachedCatalogOwnershipAddressSet.removeAll(keepingCapacity: false)
+        cachedCatalogOwnershipResolver = nil
         pack = nil
         publicOwnershipView = nil
         publicCatalogSupplement = nil
@@ -417,9 +506,11 @@ final class AppStore: ObservableObject {
             pack = supplementedIndexedPack(loadedBasePack, with: selected)
         }
         if loadedBasePack == nil { packStatus = "Public map catalog loaded" }
+        rebuildCommunityCaches()
+        rebuildPathCaches()
         rebuildPlaceIndex()
         rebuildApartmentPlan()
-        if let selectedCommunityID, !communities.contains(where: { $0.id == selectedCommunityID }) { self.selectedCommunityID = nil }
+        if let selectedCommunityID, community(id: selectedCommunityID) == nil { self.selectedCommunityID = nil }
         publicCatalogDataRevision &+= 1
     }
     func importPrivatePack(_ payload: DataPackPayload) throws {
@@ -443,6 +534,27 @@ final class AppStore: ObservableObject {
         // Activation has committed. Publish its exact selection even after a late cancellation.
         applyPrivatePack(selected)
     }
+    private func ownershipResolver(for effectiveCatalog: Catalog, backup: PersonalBackup) -> DeliveryAddress.Resolver {
+        let key = "\(effectiveCatalog.packVersion)|\(effectiveCatalog.generatedAt)|\(effectiveCatalog.communities.count)"
+        if cachedCatalogOwnershipKey != key || cachedCatalogOwnershipResolver == nil {
+            let addresses = effectiveCatalog.communities.flatMap(\.matchingAddresses)
+            cachedCatalogOwnershipKey = key
+            cachedCatalogOwnershipAddresses = addresses
+            cachedCatalogOwnershipAddressSet = Set(addresses)
+            cachedCatalogOwnershipResolver = DeliveryAddress.Resolver(knownAddresses: addresses)
+        }
+        var extra: [String] = []
+        for rule in backup.apartmentRules where !cachedCatalogOwnershipAddressSet.contains(rule.address) {
+            extra.append(rule.address)
+        }
+        for place in backup.places where !cachedCatalogOwnershipAddressSet.contains(place.address) {
+            extra.append(place.address)
+        }
+        if extra.isEmpty, let cached = cachedCatalogOwnershipResolver {
+            return cached
+        }
+        return DeliveryAddress.Resolver(knownAddresses: cachedCatalogOwnershipAddresses + extra)
+    }
     private func reservedPublicCommunityIDs(in backup: PersonalBackup, catalog: Catalog? = nil) -> Set<String> {
         guard let effectiveCatalog = catalog ?? publicOwnershipView?.catalog ?? publicCatalogSupplement?.catalog ?? indexedPublicCatalog?.catalog else { return [] }
         let owned = Set(backup.places.map(\.communityID))
@@ -459,9 +571,7 @@ final class AppStore: ObservableObject {
         }
         if !backup.miniRouteCompletions.isEmpty {
             let stopsByID = Dictionary(backup.stops.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            let knownAddresses = effectiveCatalog.communities.flatMap(\.matchingAddresses) +
-                backup.apartmentRules.map(\.address) + backup.places.map(\.address)
-            let resolver = DeliveryAddress.Resolver(knownAddresses: knownAddresses)
+            let resolver = ownershipResolver(for: effectiveCatalog, backup: backup)
             for receipt in backup.miniRouteCompletions {
                 for id in receipt.scope.stopIDs {
                     guard let stop = stopsByID[id] else {
@@ -531,9 +641,11 @@ final class AppStore: ObservableObject {
             pack = publicCatalogSupplement.map { supplementedPack(selected.pack, with: $0) } ?? selected.pack
         }
         packStatus = "Private map pack installed"
+        rebuildCommunityCaches()
+        rebuildPathCaches()
         rebuildPlaceIndex()
         rebuildApartmentPlan()
-        if let selectedCommunityID, !communities.contains(where: { $0.id == selectedCommunityID }) { self.selectedCommunityID = nil }
+        if let selectedCommunityID, community(id: selectedCommunityID) == nil { self.selectedCommunityID = nil }
         packRevision &+= 1
     }
     @discardableResult
@@ -561,30 +673,34 @@ final class AppStore: ObservableObject {
     @discardableResult
     func save(_ path: PathSegment) -> Bool {
         let publicCommunities = (publicOwnershipView ?? publicCatalogSupplement)?.catalog.communities ?? indexedPublicCatalog?.catalog.communities ?? []
-        let publicOnlyCommunity = communities.first { community in
-            community.id == path.communityID &&
-                publicCommunities.contains(where: { $0.id == community.id }) &&
-                loadedBasePack?.catalog.communities.contains(where: { $0.id == community.id }) != true
+        let publicOnlyCommunity: Community?
+        if let current = community(id: path.communityID),
+           publicCommunities.contains(where: { $0.id == current.id }),
+           loadedBasePack?.catalog.communities.contains(where: { $0.id == current.id }) != true {
+            publicOnlyCommunity = current
+        } else {
+            publicOnlyCommunity = nil
         }
         return updatePersonal { records in
             records.paths.removeAll { $0.id == path.id }; records.paths.append(path)
-            if let community = publicOnlyCommunity,
-               !records.apartmentRules.contains(where: { $0.communityID == community.id ||
-                   $0.id == LocalSearch.addressKey(community.address) || LocalSearch.addressKey($0.address) == LocalSearch.addressKey(community.address) }) {
-                // The explicit path save and its exact currently selected public
-                // street identity commit together. Startup never creates rules.
-                records.apartmentRules.append(ApartmentAddressRule(address: community.address, kind: .apartment,
-                    name: community.name, communityID: community.id))
+            if let community = publicOnlyCommunity {
+                let communityAddrKey = LocalSearch.addressKey(community.address)
+                if !records.apartmentRules.contains(where: { $0.communityID == community.id ||
+                    $0.id == communityAddrKey || LocalSearch.addressKey($0.address) == communityAddrKey }) {
+                    // The explicit path save and its exact currently selected public
+                    // street identity commit together. Startup never creates rules.
+                    records.apartmentRules.append(ApartmentAddressRule(address: community.address, kind: .apartment,
+                        name: community.name, communityID: community.id))
+                }
             }
         }
     }
     func search(address: String, unit: String, building: String = "") -> [Place] {
-        let allCommunities = communities
-        let candidates = FinderSearch.communities(matching: address, in: allCommunities)
+        let candidates = cachedCommunitySearchIndex.matching(address)
         let searchablePlaces: [Place]
         if let indexed = indexedPublicCatalog, let policy = indexedPolicy {
             var communityIDs = Set(candidates.map(\.id))
-            let parsed = DeliveryAddress.resolve(address, unit: unit, knownAddresses: knownApartmentAddresses)
+            let parsed = cachedAddressResolver.resolve(address, unit: unit)
             let addrKey = LocalSearch.addressKey(parsed.address)
             var matchedByKey: [Place] = []
             if !addrKey.isEmpty {
@@ -607,7 +723,7 @@ final class AppStore: ObservableObject {
             searchablePlaces = places
         }
         let found = FinderSearch.locations(address: address, unit: unit, building: building,
-                                           places: searchablePlaces, communities: allCommunities)
+                                           places: searchablePlaces, communityIndex: cachedCommunitySearchIndex)
         selectedCommunityID = candidates.count == 1 ? candidates.first?.id : nil
         let resultCommunities = Set(found.map(\.communityID))
         if resultCommunities.count == 1 { selectedCommunityID = resultCommunities.first }
@@ -660,16 +776,65 @@ final class AppStore: ObservableObject {
         }
         if !saved { throw CoreError(errorMessage ?? "Backup could not be saved.") }
     }
+    private func rebuildCommunityCaches() {
+        DeliveryPerformance.measure("Rebuild community index") {
+            let resolvedCommunities = PersonalCommunityDirectory.applying(
+                places: personal.places,
+                rules: personal.apartmentRules,
+                to: pack?.catalog.communities ?? []
+            )
+            cachedCommunities = resolvedCommunities
+            let searchIndex = FinderSearch.CommunityIndex(communities: resolvedCommunities)
+            cachedCommunitySearchIndex = searchIndex
+            cachedCommunitiesByID = searchIndex.communitiesByID
+            let dirIndex = ApartmentRoutePlan.DirectoryIndex(
+                communities: resolvedCommunities,
+                precomputedResolver: searchIndex.resolver
+            )
+            cachedDirectoryIndex = dirIndex
+            let ruleAddresses = personal.apartmentRules.map(\.address) + personal.apartmentRules.compactMap(\.matchingAddress)
+            let known = dirIndex.knownAddresses + ruleAddresses
+            cachedKnownApartmentAddresses = known
+            if ruleAddresses.isEmpty {
+                cachedAddressResolver = dirIndex.baseResolver
+            } else {
+                cachedAddressResolver = DeliveryAddress.Resolver(knownAddresses: known)
+            }
+        }
+    }
+    private func rebuildPathCaches() {
+        var records = Dictionary((pack?.paths ?? []).map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        for path in personal.paths { records[path.id] = path }
+        let sorted = records.values.sorted { $0.id < $1.id }
+        cachedPaths = sorted
+        cachedPathsByCommunity = Dictionary(grouping: sorted, by: \.communityID)
+    }
     private func rebuildPlaceIndex() {
         DeliveryPerformance.measure("Rebuild pin index") {
+            let basePlaces = loadedBasePack?.places ?? []
+            cachedBasePlacesByCommunity = Dictionary(grouping: basePlaces, by: \.communityID)
+            cachedPersonalPlacesByCommunity = Dictionary(grouping: personal.places, by: \.communityID)
+            cachedBasePlacesByID = Dictionary(basePlaces.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            cachedPersonalPlacesByID = Dictionary(personal.places.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            cachedOverlayPlacesByID = Dictionary(indexedOverlayPlaces.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            cachedBaseUnitPositionCount = basePlaces.reduce(0) { $0 + ($1.kind == .unitPosition ? 1 : 0) }
+            cachedOverlayUnitPositionCount = indexedOverlayPlaces.reduce(0) { $0 + ($1.kind == .unitPosition ? 1 : 0) }
             if indexedPublicCatalog != nil {
                 mergedPlaces.removeAll(keepingCapacity: false)
                 apartmentPlacesByCommunity.removeAll(keepingCapacity: false)
                 indexedPlaceCache.removeAll(keepingCapacity: false)
                 indexedPlaceCacheOrder.removeAll(keepingCapacity: false)
+                let baseDoors = basePlaces.filter { $0.kind == .door && $0.verification == .fieldVerified }
+                let personalDoors = personal.places.filter { $0.kind == .door && $0.verification == .fieldVerified }
+                cachedVerifiedDoorCount = baseDoors.isEmpty
+                    ? Set(personalDoors.map(\.id)).count
+                    : LocalSearch.merged(seed: baseDoors, overrides: personalDoors).count
+                cachedPackUnitPositionCount = 0
             } else {
                 mergedPlaces = LocalSearch.merged(seed: pack?.places ?? [], overrides: personal.places)
                 apartmentPlacesByCommunity = Dictionary(grouping: mergedPlaces, by: \.communityID)
+                cachedPackUnitPositionCount = (pack?.places ?? []).reduce(0) { $0 + ($1.kind == .unitPosition ? 1 : 0) }
+                cachedVerifiedDoorCount = mergedPlaces.reduce(0) { $0 + ($1.kind == .door && $1.verification == .fieldVerified ? 1 : 0) }
             }
             buildingAssociationsByCommunity = Dictionary(grouping: pack?.catalog.unitBuildingAssociations ?? [], by: \.communityID)
             floorReferencesByCommunity = Dictionary(grouping: pack?.catalog.unitFloorReferences ?? [], by: \.communityID)
@@ -683,14 +848,14 @@ final class AppStore: ObservableObject {
             .union(personal.miniRouteCompletions.map(\.groupID))
             .union(apartmentPlan.groups.filter { $0.id.hasPrefix("personal-apartment-") }.map(\.id))
         apartmentPlan = DeliveryPerformance.measure("Classify apartment stops") {
-            let directory = communities
+            let directory = cachedDirectoryIndex
             let rules = PersonalCommunityDirectory.preservingRules(places: personal.places,
-                rules: personal.apartmentRules, communities: directory)
-            var plan = ApartmentRoutePlan.make(stops: personal.stops, communities: directory, rules: rules,
+                rules: personal.apartmentRules, communities: directory.communities)
+            var plan = ApartmentRoutePlan.make(stops: personal.stops, directory: directory, rules: rules,
                                     corrections: personal.stopCorrections, personalCommunityIDs: personalCommunityIDs)
             // Fill missing community coordinates from mapped pin centroids (fixes 827 communities
             // whose catalog record omits lat/lon despite having 100-600+ mapped unit pins).
-            let byID = Dictionary(directory.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let byID = directory.communitiesByID
             for i in plan.groups.indices where plan.groups[i].coordinate?.isValid != true {
                 let g = plan.groups[i]
                 let ids = [g.id, g.directoryCommunityID, g.legacyCommunityID].compactMap { $0 }
@@ -718,8 +883,20 @@ final class AppStore: ObservableObject {
         cachedDoorMatches.removeAll()
     }
     private func refreshPersonal(from previous: PersonalBackup) {
-        let communityOwnershipChanged = reservedPublicCommunityIDs(in: previous) != reservedPublicCommunityIDs(in: personal)
-        if (communityOwnershipChanged || previous.places != personal.places) {
+        let sameDeliveries = previous.stops.count == personal.stops.count && zip(previous.stops, personal.stops).allSatisfy { old, new in
+            var comparable = new; comparable.completed = old.completed
+            return comparable == old
+        }
+        let placesChanged = previous.places != personal.places
+        let pathsChanged = previous.paths != personal.paths
+        let rulesChanged = previous.apartmentRules != personal.apartmentRules
+        let completionsChanged = previous.miniRouteCompletions != personal.miniRouteCompletions
+        let ownershipInputsUnchanged = !placesChanged && !pathsChanged && !rulesChanged && !completionsChanged &&
+            (personal.miniRouteCompletions.isEmpty || sameDeliveries)
+        let communityOwnershipChanged = ownershipInputsUnchanged
+            ? false
+            : (reservedPublicCommunityIDs(in: previous) != reservedPublicCommunityIDs(in: personal))
+        if communityOwnershipChanged || placesChanged {
             if let indexed = indexedPublicCatalog {
                 pack = supplementedIndexedPack(loadedBasePack, with: indexed)
                 if communityOwnershipChanged { packRevision &+= 1 }
@@ -728,33 +905,37 @@ final class AppStore: ObservableObject {
                 if communityOwnershipChanged { packRevision &+= 1 }
             }
         }
-        let placesChanged = previous.places != personal.places
+        if communityOwnershipChanged || placesChanged || rulesChanged { rebuildCommunityCaches() }
+        if communityOwnershipChanged || placesChanged || pathsChanged { rebuildPathCaches() }
         if placesChanged || communityOwnershipChanged { rebuildPlaceIndex() }
-        let sameDeliveries = previous.stops.count == personal.stops.count && zip(previous.stops, personal.stops).allSatisfy { old, new in
-            var comparable = new; comparable.completed = old.completed
-            return comparable == old
-        }
         let restoredLegacyScope = personal.miniRouteCompletions.contains { receipt in
             receipt.groupID.hasPrefix("personal-apartment-") && apartmentGroup(receipt.groupID) == nil
         }
-        if !sameDeliveries || placesChanged || communityOwnershipChanged || previous.paths != personal.paths || restoredLegacyScope ||
-            previous.apartmentRules != personal.apartmentRules || previous.stopCorrections != personal.stopCorrections {
+        if !sameDeliveries || placesChanged || communityOwnershipChanged || pathsChanged || restoredLegacyScope ||
+            rulesChanged || previous.stopCorrections != personal.stopCorrections {
             rebuildApartmentPlan()
         } else if previous.stops != personal.stops {
             apartmentPlan = apartmentPlan.updatingCompletion(from: personal.stops)
         }
         if previous.doorSelections != personal.doorSelections { cachedDoorMatches.removeAll() }
     }
-    func apartmentGroup(_ id: String) -> ApartmentGroup? { apartmentPlan.groups.first { $0.id == id } }
+    func apartmentGroup(_ id: String) -> ApartmentGroup? { apartmentGroupsByID[id] }
     func digitalLocker(groupID: String) -> DigitalLockerEvidence? {
         guard let group = apartmentGroup(groupID) else { return nil }
         let ids = Set([group.id, group.directoryCommunityID, group.legacyCommunityID].compactMap { $0 })
-        let matches = communities.filter { ids.contains($0.id) && $0.matchingAddresses.contains {
-            let k1 = LocalSearch.addressKey($0), k2 = LocalSearch.addressKey(group.address)
-            return k1 == k2 || LocalSearch.sameStreetIgnoringDirectional(k1, k2)
-        } }
-        guard matches.count == 1 else { return nil }
-        return matches.first?.digitalLocker
+        let groupKey = LocalSearch.addressKey(group.address)
+        var matched: Community?
+        for id in ids {
+            guard let community = cachedCommunitiesByID[id] else { continue }
+            if community.matchingAddresses.contains(where: {
+                let k1 = LocalSearch.addressKey($0)
+                return k1 == groupKey || LocalSearch.sameStreetIgnoringDirectional(k1, groupKey)
+            }) {
+                if matched != nil { return nil }
+                matched = community
+            }
+        }
+        return matched?.digitalLocker
     }
     func buildingAreaReferences(groupID: String) -> [Place] {
         scopedPlaces(for: groupID).filter(\.isValidBuildingAreaReference)
@@ -801,11 +982,11 @@ final class AppStore: ObservableObject {
             }
         }
         let matchingCommunityIDs = Set([groupID, group?.directoryCommunityID, group?.legacyCommunityID].compactMap { $0 })
-        let communityAddresses = communities
-            .filter { matchingCommunityIDs.contains($0.id) }
+        let communityAddresses = matchingCommunityIDs
+            .compactMap { cachedCommunitiesByID[$0] }
             .flatMap(\.matchingAddresses)
         let match = ApartmentDoorMatch.resolve(stop: stop, communityID: groupID, places: scoped,
-            selectedPlaceID: personal.doorSelections.first { $0.stopID == stop.id }?.placeID,
+            selectedPlaceID: doorSelectionsByStopID[stop.id],
             buildingAssociations: associations, floorReferences: floors,
             communityAddresses: communityAddresses)
         cachedDoorMatches[key] = match
@@ -825,10 +1006,9 @@ final class AppStore: ObservableObject {
                         saved.communityID = previousID
                     }
                 } else {
-                    let personalID = "personal-apartment-" + LocalSearch.addressKey(previous.address)
-                    let previousMatches = communities.filter {
-                        $0.matchingAddresses.contains { LocalSearch.addressKey($0) == LocalSearch.addressKey(previous.address) }
-                    }
+                    let prevKey = LocalSearch.addressKey(previous.address)
+                    let personalID = "personal-apartment-" + prevKey
+                    let previousMatches = cachedDirectoryIndex.catalogByAddressKey[prevKey] ?? []
                     if previousMatches.count != 1 || apartmentGroup(personalID) != nil {
                         // Preserve the ID used by existing pins before rules stored it.
                         saved.communityID = personalID
@@ -965,5 +1145,9 @@ final class AppStore: ObservableObject {
         do { try write(key,JSONEncoder().encode(ledger)); try context?.save() }
         catch { context?.rollback(); throw error }
     }
-    func sources(for place: Place) -> [EvidenceSource] { pack?.catalog.sources.filter { place.sourceIDs.contains($0.id) } ?? [] }
+    func sources(for place: Place) -> [EvidenceSource] {
+        let needed = Set(place.sourceIDs)
+        guard !needed.isEmpty else { return [] }
+        return pack?.catalog.sources.filter { needed.contains($0.id) } ?? []
+    }
 }

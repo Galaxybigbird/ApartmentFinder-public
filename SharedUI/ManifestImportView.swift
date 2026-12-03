@@ -5,6 +5,7 @@ struct ManifestImportView: View {
     let documents: [ManifestDocument]
     let sharing: Bool
     var communities: [Community] = []
+    var directoryIndex: ApartmentRoutePlan.DirectoryIndex? = nil
     var rules: [ApartmentAddressRule] = []
     let save: (ManifestDocument) throws -> Void
     let cancel: () -> Void
@@ -47,7 +48,9 @@ struct ManifestImportView: View {
                                 Text(sharing ? "Save this day, then open ApartmentFinder." :
                                         "This clears the previous manifest and its delivery progress. Your saved door pins stay.")
                                 if !sharing {
-                                    let plan = ApartmentRoutePlan.make(stops: selection.result.stops, communities: communities, rules: rules)
+                                    let plan = directoryIndex.map {
+                                        ApartmentRoutePlan.make(stops: selection.result.stops, directory: $0, rules: rules)
+                                    } ?? ApartmentRoutePlan.make(stops: selection.result.stops, communities: communities, rules: rules)
                                     Text("\(plan.groups.count) apartment communities · \(plan.groups.reduce(0) { $0 + $1.stops.count }) apartment stops").font(.headline)
                                     Text("\(plan.unmatched.count) other stops to review").font(.caption).foregroundStyle(.secondary)
                                     if let first = plan.groups.first {

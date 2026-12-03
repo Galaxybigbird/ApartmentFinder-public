@@ -18,11 +18,20 @@ public struct KnownAddressIndex: Codable, Sendable {
         entries.flatMap { Self.matchingAddresses(address: $0.address, deliveryAddresses: $0.deliveryAddresses) }
     }
     static func matchingAddresses(address: String, deliveryAddresses: [String]) -> [String] {
-        var seen = Set<String>()
-        return ([address] + deliveryAddresses).filter { value in
-            let key = LocalSearch.addressKey(value)
-            return !key.isEmpty && seen.insert(key).inserted
+        if deliveryAddresses.isEmpty {
+            return LocalSearch.addressKey(address).isEmpty ? [] : [address]
         }
+        var seen = Set<String>()
+        seen.reserveCapacity(1 + deliveryAddresses.count)
+        var result: [String] = []
+        result.reserveCapacity(1 + deliveryAddresses.count)
+        let firstKey = LocalSearch.addressKey(address)
+        if !firstKey.isEmpty && seen.insert(firstKey).inserted { result.append(address) }
+        for value in deliveryAddresses {
+            let key = LocalSearch.addressKey(value)
+            if !key.isEmpty && seen.insert(key).inserted { result.append(value) }
+        }
+        return result
     }
     /// The share extension can use new public streets before the main app has
     /// opened, while retaining addresses from the installed private snapshot.

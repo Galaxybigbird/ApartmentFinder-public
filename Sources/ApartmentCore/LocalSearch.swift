@@ -12,20 +12,142 @@ public enum LocalSearch {
         "highway":"hwy", "circle":"cir", "place":"pl", "terrace":"ter",
         "trail":"trl", "point":"pt", "cove":"cv", "square":"sq"
     ]
-    private static let cardinalDirections: Set<String> = ["n", "s", "e", "w"]
     private static let posixLocale = Locale(identifier: "en_US_POSIX")
+    @inline(__always)
+    private static func isASCIIWhitespace(_ b: UInt8) -> Bool {
+        b == 0x20 || (b >= 0x09 && b <= 0x0D)
+    }
+    @inline(__always)
+    private static func isASCIIAlnum(_ b: UInt8) -> Bool {
+        (b >= 48 && b <= 57) || (b >= 97 && b <= 122)
+    }
+    @inline(__always)
+    private static func lowerASCII(_ b: UInt8) -> UInt8 {
+        (b >= 65 && b <= 90) ? (b &+ 32) : b
+    }
+    /// Mathematical fast-skip for `localitySuffixPattern` on pure-ASCII strings.
+    /// Branch 1 requires `,`, `.`, `\r`, or `\n`. Branches 2 & 3 require ending (ignoring trailing
+    /// whitespace) in a digit (`\d{5}(-\d{4})?`) or `<ws>nv` or `<ws>nevada`.
+    /// Whenever none of those hold, `localitySuffixRegex` is guaranteed not to match.
+    private static func mayContainLocalitySuffixASCII(_ bytes: String.UTF8View) -> Bool {
+        var end = bytes.endIndex
+        while end > bytes.startIndex {
+            let prev = bytes.index(before: end)
+            if isASCIIWhitespace(bytes[prev]) { end = prev } else { break }
+        }
+        guard end > bytes.startIndex else { return false }
+        for b in bytes {
+            if b == 44 || b == 46 || b == 10 || b == 13 { return true } // ',' '.' '\n' '\r'
+        }
+        let lastIdx = bytes.index(before: end)
+        let last = lowerASCII(bytes[lastIdx])
+        if last >= 48 && last <= 57 { return true } // trailing digit -> potential postal code
+        // Check trailing "<ws>nv" (3+ bytes)
+        if last == 118 /* 'v' */ {
+            let count = bytes.distance(from: bytes.startIndex, to: end)
+            if count >= 3 {
+                let p1 = bytes.index(before: lastIdx)
+                let p2 = bytes.index(before: p1)
+                if lowerASCII(bytes[p1]) == 110 /* 'n' */ && isASCIIWhitespace(bytes[p2]) { return true }
+            }
+            return false
+        }
+        // Check trailing "<ws>nevada" (7+ bytes)
+        if last == 97 /* 'a' */ {
+            let count = bytes.distance(from: bytes.startIndex, to: end)
+            if count >= 7 {
+                let i5 = bytes.index(before: lastIdx)
+                let i4 = bytes.index(before: i5)
+                let i3 = bytes.index(before: i4)
+                let i2 = bytes.index(before: i3)
+                let i1 = bytes.index(before: i2)
+                let i0 = bytes.index(before: i1)
+                if lowerASCII(bytes[i5]) == 100 /* 'd' */ &&
+                   lowerASCII(bytes[i4]) == 97  /* 'a' */ &&
+                   lowerASCII(bytes[i3]) == 118 /* 'v' */ &&
+                   lowerASCII(bytes[i2]) == 101 /* 'e' */ &&
+                   lowerASCII(bytes[i1]) == 110 /* 'n' */ &&
+                   isASCIIWhitespace(bytes[i0]) { return true }
+            }
+            return false
+        }
+        return false
+    }
+    static func localitySuffixRange(in value: String) -> Range<String.Index>? {
+        let bytes = value.utf8
+        var allASCII = true
+        for b in bytes where b >= 0x80 { allASCII = false; break }
+        if allASCII && !mayContainLocalitySuffixASCII(bytes) { return nil }
+        let fullRange = NSRange(value.startIndex..<value.endIndex, in: value)
+        guard let match = localitySuffixRegex.firstMatch(in: value, range: fullRange) else { return nil }
+        return Range(match.range, in: value)
+    }
     public static func normalized(_ value: String) -> String {
-        value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: posixLocale)
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if value.isEmpty { return "" }
+        let bytes = value.utf8
+        var hasUpper = false
+        for b in bytes {
+            if b >= 0x80 {
+                return value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: posixLocale)
+                    .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            }
+            if b >= 65 && b <= 90 { hasUpper = true }
+        }
+        var start = bytes.startIndex
+        var end = bytes.endIndex
+        while start < end && isASCIIWhitespace(bytes[start]) { start = bytes.index(after: start) }
+        while end > start {
+            let prev = bytes.index(before: end)
+            if isASCIIWhitespace(bytes[prev]) { end = prev } else { break }
+        }
+        if start == end { return "" }
+        if !hasUpper && start == bytes.startIndex && end == bytes.endIndex { return value }
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.distance(from: start, to: end))
+        var idx = start
+        while idx < end {
+            out.append(lowerASCII(bytes[idx]))
+            idx = bytes.index(after: idx)
+        }
+        return String(decoding: out, as: UTF8.self)
     }
     public static func addressKey(_ address: String, stripPostalCode: Bool = true) -> String {
         var text = normalized(address)
-        let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
-        text = localitySuffixRegex.stringByReplacingMatches(in: text, range: fullRange, withTemplate: "")
-        if let comma = text.firstIndex(of: ",") { text = String(text[..<comma]) }
+        if text.isEmpty { return "" }
+        var allASCII = true
+        for b in text.utf8 where b >= 0x80 { allASCII = false; break }
+        if !allASCII || mayContainLocalitySuffixASCII(text.utf8) {
+            let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
+            text = localitySuffixRegex.stringByReplacingMatches(in: text, range: fullRange, withTemplate: "")
+        }
+        if text.utf8.contains(44) /* ',' */, let comma = text.firstIndex(of: ",") {
+            text = String(text[..<comma])
+        }
         if stripPostalCode {
-            let postalRange = NSRange(text.startIndex..<text.endIndex, in: text)
-            text = trailingPostalRegex.stringByReplacingMatches(in: text, range: postalRange, withTemplate: "")
+            if !allASCII {
+                let postalRange = NSRange(text.startIndex..<text.endIndex, in: text)
+                text = trailingPostalRegex.stringByReplacingMatches(in: text, range: postalRange, withTemplate: "")
+            } else if let last = text.utf8.last, last >= 48 && last <= 57, text.utf8.count >= 6 {
+                let postalRange = NSRange(text.startIndex..<text.endIndex, in: text)
+                text = trailingPostalRegex.stringByReplacingMatches(in: text, range: postalRange, withTemplate: "")
+            }
+        }
+        if allASCII {
+            let bytes = text.utf8
+            var result = ""
+            result.reserveCapacity(bytes.count)
+            var idx = bytes.startIndex
+            while idx < bytes.endIndex {
+                while idx < bytes.endIndex && !isASCIIAlnum(bytes[idx]) { idx = bytes.index(after: idx) }
+                let tokenStart = idx
+                while idx < bytes.endIndex && isASCIIAlnum(bytes[idx]) { idx = bytes.index(after: idx) }
+                if tokenStart < idx {
+                    let token = String(decoding: bytes[tokenStart..<idx], as: UTF8.self)
+                    if !result.isEmpty { result.append(" ") }
+                    result.append(streetAliases[token] ?? token)
+                }
+            }
+            return result
         }
         return text.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
             .map { streetAliases[$0] ?? $0 }.joined(separator: " ")
@@ -37,33 +159,57 @@ public enum LocalSearch {
     public static func sameStreetIgnoringDirectional(_ lhsKey: String, _ rhsKey: String) -> Bool {
         guard !lhsKey.isEmpty, !rhsKey.isEmpty else { return false }
         if lhsKey == rhsKey { return true }
-        let a = lhsKey.split(separator: " ").map(String.init)
-        let b = rhsKey.split(separator: " ").map(String.init)
+        let a = lhsKey.split(separator: " ")
+        let b = rhsKey.split(separator: " ")
         guard let firstA = a.first, let firstB = b.first, firstA == firstB,
-              firstA.rangeOfCharacter(from: .decimalDigits) != nil else { return false }
-        let dirsA = a.dropFirst().filter { cardinalDirections.contains($0) }
-        let dirsB = b.dropFirst().filter { cardinalDirections.contains($0) }
-        if !dirsA.isEmpty && !dirsB.isEmpty && Set(dirsA) != Set(dirsB) { return false }
-        let coreA = a.dropFirst().filter { !cardinalDirections.contains($0) }
-        let coreB = b.dropFirst().filter { !cardinalDirections.contains($0) }
+              firstA.utf8.contains(where: { $0 >= 48 && $0 <= 57 }) || firstA.rangeOfCharacter(from: .decimalDigits) != nil else { return false }
+        @inline(__always) func isDir(_ s: Substring) -> Bool {
+            s == "n" || s == "s" || s == "e" || s == "w"
+        }
+        var dirsA = Set<Substring>()
+        var coreA: [Substring] = []
+        for token in a.dropFirst() {
+            if isDir(token) { dirsA.insert(token) } else { coreA.append(token) }
+        }
+        var dirsB = Set<Substring>()
+        var coreB: [Substring] = []
+        for token in b.dropFirst() {
+            if isDir(token) { dirsB.insert(token) } else { coreB.append(token) }
+        }
+        if !dirsA.isEmpty && !dirsB.isEmpty && dirsA != dirsB { return false }
         return !coreA.isEmpty && coreA == coreB
     }
     /// Removes cardinal directional tokens (n/s/e/w) after the house number for safe fallback indexing.
     public static func directionalStrippedKey(_ key: String) -> String? {
-        let parts = key.split(separator: " ").map(String.init)
-        guard let first = parts.first, first.rangeOfCharacter(from: .decimalDigits) != nil else { return nil }
-        let core = parts.dropFirst().filter { !cardinalDirections.contains($0) }
-        guard !core.isEmpty, core.count < parts.count - 1 else { return nil }
-        return ([first] + core).joined(separator: " ")
+        let parts = key.split(separator: " ")
+        guard let first = parts.first,
+              first.utf8.contains(where: { $0 >= 48 && $0 <= 57 }) || first.rangeOfCharacter(from: .decimalDigits) != nil else { return nil }
+        @inline(__always) func isDir(_ s: Substring) -> Bool {
+            s == "n" || s == "s" || s == "e" || s == "w"
+        }
+        var core: [Substring] = []
+        var strippedAny = false
+        for token in parts.dropFirst() {
+            if isDir(token) { strippedAny = true } else { core.append(token) }
+        }
+        guard strippedAny, !core.isEmpty else { return nil }
+        var out = String(first)
+        for token in core { out.append(" "); out.append(contentsOf: token) }
+        return out
     }
     public static func locations(address: String, unit: String, building: String = "", places: [Place]) -> [Place] {
         let parsed = DeliveryAddress.resolve(address, unit: unit, knownAddresses: Array(Set(places.map(\.address))))
         guard !parsed.hasConflictingUnit else { return [] }
         let key = addressKey(parsed.address), unitKey = normalized(parsed.unit), buildingKey = normalized(building)
         guard !key.isEmpty else { return [] }
-        return places.filter {
-            addressKey($0.address) == key && (unitKey.isEmpty || normalized($0.unit) == unitKey) &&
-            (buildingKey.isEmpty || normalized($0.building) == buildingKey)
+        var addressKeyCache: [String: String] = [:]
+        return places.filter { place in
+            guard (unitKey.isEmpty || normalized(place.unit) == unitKey) &&
+                  (buildingKey.isEmpty || normalized(place.building) == buildingKey) else { return false }
+            let placeKey: String
+            if let cached = addressKeyCache[place.address] { placeKey = cached }
+            else { placeKey = addressKey(place.address); addressKeyCache[place.address] = placeKey }
+            return placeKey == key
         }.sorted {
             if $0.verification != $1.verification {
                 let priority: [Verification: Int] = [.fieldVerified: 0, .sourceMapped: 1, .estimated: 2]

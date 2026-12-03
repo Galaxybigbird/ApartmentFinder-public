@@ -112,7 +112,7 @@ struct ApartmentMiniRouteView: View {
             }
         }
         .onChange(of: group?.nextStop?.id) { _, id in selection.nextChanged(id) }
-        .onChange(of: store.personal.stops.map(\.id)) { previous, current in
+        .onChange(of: store.stopIDs) { previous, current in
             // Appending a delivery keeps the active map and deliberate unit selection.
             guard current.count <= previous.count || Array(current.prefix(previous.count)) != previous else { return }
             resetRoute()
