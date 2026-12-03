@@ -25,9 +25,45 @@ public enum LocalSearch {
     private static func lowerASCII(_ b: UInt8) -> UInt8 {
         (b >= 65 && b <= 90) ? (b &+ 32) : b
     }
+    @inline(__always)
+    private static func isASCIIDigit(_ b: UInt8) -> Bool {
+        b >= 48 && b <= 57
+    }
+    /// Exact ASCII check for `\s+\d{5}(-\d{4})?$` ending at `end`.
+    private static func endsWithWhitespacePostalASCII(_ bytes: String.UTF8View, end: String.UTF8View.Index) -> Bool {
+        let count = bytes.distance(from: bytes.startIndex, to: end)
+        guard count >= 6 else { return false }
+        // Check <ws><5 digits>
+        let d5 = bytes.index(before: end)
+        guard isASCIIDigit(bytes[d5]) else { return false }
+        let d4 = bytes.index(before: d5)
+        let d3 = bytes.index(before: d4)
+        let d2 = bytes.index(before: d3)
+        let d1 = bytes.index(before: d2)
+        if isASCIIDigit(bytes[d4]) && isASCIIDigit(bytes[d3]) && isASCIIDigit(bytes[d2]) {
+            if isASCIIDigit(bytes[d1]) {
+                let before5 = bytes.index(before: d1)
+                if isASCIIWhitespace(bytes[before5]) { return true }
+            } else if bytes[d1] == 45 /* '-' */, count >= 11 {
+                // Check <ws><5 digits>-<4 digits>
+                let z5 = bytes.index(before: d1)
+                let z4 = bytes.index(before: z5)
+                let z3 = bytes.index(before: z4)
+                let z2 = bytes.index(before: z3)
+                let z1 = bytes.index(before: z2)
+                let ws = bytes.index(before: z1)
+                if isASCIIDigit(bytes[z5]) && isASCIIDigit(bytes[z4]) &&
+                   isASCIIDigit(bytes[z3]) && isASCIIDigit(bytes[z2]) &&
+                   isASCIIDigit(bytes[z1]) && isASCIIWhitespace(bytes[ws]) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
     /// Mathematical fast-skip for `localitySuffixPattern` on pure-ASCII strings.
     /// Branch 1 requires `,`, `.`, `\r`, or `\n`. Branches 2 & 3 require ending (ignoring trailing
-    /// whitespace) in a digit (`\d{5}(-\d{4})?`) or `<ws>nv` or `<ws>nevada`.
+    /// whitespace) in `<ws>\d{5}(-\d{4})?`, `<ws>nv`, or `<ws>nevada`.
     /// Whenever none of those hold, `localitySuffixRegex` is guaranteed not to match.
     private static func mayContainLocalitySuffixASCII(_ bytes: String.UTF8View) -> Bool {
         var end = bytes.endIndex
@@ -41,7 +77,9 @@ public enum LocalSearch {
         }
         let lastIdx = bytes.index(before: end)
         let last = lowerASCII(bytes[lastIdx])
-        if last >= 48 && last <= 57 { return true } // trailing digit -> potential postal code
+        if isASCIIDigit(last) {
+            return endsWithWhitespacePostalASCII(bytes, end: end)
+        }
         // Check trailing "<ws>nv" (3+ bytes)
         if last == 118 /* 'v' */ {
             let count = bytes.distance(from: bytes.startIndex, to: end)
@@ -127,7 +165,7 @@ public enum LocalSearch {
             if !allASCII {
                 let postalRange = NSRange(text.startIndex..<text.endIndex, in: text)
                 text = trailingPostalRegex.stringByReplacingMatches(in: text, range: postalRange, withTemplate: "")
-            } else if let last = text.utf8.last, last >= 48 && last <= 57, text.utf8.count >= 6 {
+            } else if endsWithWhitespacePostalASCII(text.utf8, end: text.utf8.endIndex) {
                 let postalRange = NSRange(text.startIndex..<text.endIndex, in: text)
                 text = trailingPostalRegex.stringByReplacingMatches(in: text, range: postalRange, withTemplate: "")
             }

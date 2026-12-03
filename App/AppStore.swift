@@ -789,7 +789,7 @@ final class AppStore: ObservableObject {
             cachedCommunitiesByID = searchIndex.communitiesByID
             let dirIndex = ApartmentRoutePlan.DirectoryIndex(
                 communities: resolvedCommunities,
-                precomputedResolver: searchIndex.resolver
+                from: searchIndex
             )
             cachedDirectoryIndex = dirIndex
             let ruleAddresses = personal.apartmentRules.map(\.address) + personal.apartmentRules.compactMap(\.matchingAddress)

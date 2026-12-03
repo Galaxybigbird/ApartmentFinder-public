@@ -481,7 +481,7 @@ final class PublicCatalogUpdateTests: XCTestCase {
 
         let tIdx = Date()
         let searchIndex = FinderSearch.CommunityIndex(communities: directoryCommunities)
-        let dirIndex = ApartmentRoutePlan.DirectoryIndex(communities: directoryCommunities, precomputedResolver: searchIndex.resolver)
+        let dirIndex = ApartmentRoutePlan.DirectoryIndex(communities: directoryCommunities, from: searchIndex)
         let idxMs = Date().timeIntervalSince(tIdx) * 1000.0
 
         let pickerQueries = [

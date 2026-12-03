@@ -112,6 +112,17 @@ public struct DeliveryAddress: Equatable, Sendable {
             let entries = Set(knownAddresses).map(KnownStreet.init).sorted {
                 $0.length == $1.length ? $0.address < $1.address : $0.length > $1.length
             }
+            self.init(sortedEntries: entries)
+        }
+
+        internal init(precomputedUniqueAddressKeys pairs: [(address: String, key: String)]) {
+            let entries = pairs.map { KnownStreet(address: $0.address, key: $0.key) }.sorted {
+                $0.length == $1.length ? $0.address < $1.address : $0.length > $1.length
+            }
+            self.init(sortedEntries: entries)
+        }
+
+        private init(sortedEntries entries: [KnownStreet]) {
             knownIndex = StreetBucketIndex(sortedEntries: entries)
             let exactKeys = Set(entries.map(\.key))
             var byStripped: [String: [KnownStreet]] = [:]

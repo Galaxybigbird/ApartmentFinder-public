@@ -100,6 +100,15 @@ public struct ApartmentRoutePlan: Sendable {
         private let knownAddressSet: Set<String>
         public let baseResolver: DeliveryAddress.Resolver
 
+        public init(communities: [Community], from searchIndex: FinderSearch.CommunityIndex) {
+            self.communities = communities
+            self.communitiesByID = searchIndex.communitiesByID
+            self.catalogByAddressKey = searchIndex.communitiesByAddressKey
+            self.knownAddresses = searchIndex.knownAddresses
+            self.knownAddressSet = searchIndex.knownAddressSet
+            self.baseResolver = searchIndex.resolver
+        }
+
         public init(communities: [Community], precomputedResolver: DeliveryAddress.Resolver? = nil) {
             self.communities = communities
             var byID: [String: Community] = [:]

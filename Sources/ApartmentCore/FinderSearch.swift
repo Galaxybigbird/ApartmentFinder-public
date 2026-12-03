@@ -18,8 +18,8 @@ public enum FinderSearch {
         public let communitiesByID: [String: Community]
         public let communitiesByAddressKey: [String: [Community]]
         public let resolver: DeliveryAddress.Resolver
-        private let knownAddresses: [String]
-        private let knownAddressSet: Set<String>
+        public let knownAddresses: [String]
+        internal let knownAddressSet: Set<String>
         private let knownStreetKeys: Set<String>
         private let entries: [Entry]
         private let entryByID: [String: Int]
@@ -33,6 +33,8 @@ public enum FinderSearch {
             byAddrKey.reserveCapacity(ordered.count * 2)
             var allAddresses: [String] = []
             allAddresses.reserveCapacity(ordered.count * 2)
+            var uniqueAddressPairs: [(address: String, key: String)] = []
+            uniqueAddressPairs.reserveCapacity(ordered.count * 2)
             var addrSet = Set<String>()
             addrSet.reserveCapacity(ordered.count * 2)
             var streetKeys = Set<String>()
@@ -44,31 +46,63 @@ public enum FinderSearch {
 
             for community in ordered {
                 if byID[community.id] == nil { byID[community.id] = community }
-                let matching = community.matchingAddresses
-                for addr in matching {
-                    if addrSet.insert(addr).inserted { allAddresses.append(addr) }
-                    let k = LocalSearch.addressKey(addr)
-                    if !k.isEmpty {
-                        streetKeys.insert(k)
-                        byAddrKey[k, default: []].append(community)
+                // Deduplicate matching addresses + compute addressKey in a single pass.
+                var localSeen = Set<String>()
+                var matchingPairs: [(address: String, key: String)] = []
+                let primaryKey = LocalSearch.addressKey(community.address)
+                if !primaryKey.isEmpty && localSeen.insert(primaryKey).inserted {
+                    matchingPairs.append((community.address, primaryKey))
+                }
+                if let aliases = community.deliveryAddresses {
+                    for addr in aliases {
+                        let k = LocalSearch.addressKey(addr)
+                        if !k.isEmpty && localSeen.insert(k).inserted {
+                            matchingPairs.append((addr, k))
+                        }
                     }
+                }
+                for (addr, k) in matchingPairs {
+                    if addrSet.insert(addr).inserted {
+                        allAddresses.append(addr)
+                        uniqueAddressPairs.append((addr, k))
+                    }
+                    streetKeys.insert(k)
+                    byAddrKey[k, default: []].append(community)
                 }
                 let zips = Set(community.searchableZIPs)
                 var words: [String] = []
                 var wordSet = Set<String>()
                 var nameWords: [String] = []
                 var nameWordSet = Set<String>()
-                func addWords(_ raw: String, alsoName: Bool) {
-                    let key = LocalSearch.addressKey(raw, stripPostalCode: false)
+                func addKeyTokens(_ key: String, alsoName: Bool) {
                     for part in key.split(separator: " ") {
                         let w = String(part)
                         if wordSet.insert(w).inserted { words.append(w) }
                         if alsoName && nameWordSet.insert(w).inserted { nameWords.append(w) }
                     }
                 }
+                func addWords(_ raw: String, alsoName: Bool) {
+                    addKeyTokens(LocalSearch.addressKey(raw, stripPostalCode: false), alsoName: alsoName)
+                }
                 addWords(community.name, alsoName: true)
-                for z in community.searchableZIPs { addWords(z, alsoName: false) }
-                for a in matching { addWords(a, alsoName: false) }
+                for z in community.searchableZIPs {
+                    if !z.isEmpty && z.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }) {
+                        if wordSet.insert(z).inserted { words.append(z) }
+                    } else {
+                        addWords(z, alsoName: false)
+                    }
+                }
+                for (addr, k) in matchingPairs {
+                    // Reuse `k` directly unless `addr` is non-ASCII, contains a comma, or ends with a digit/whitespace.
+                    let canReuseStrippedKey = addr.utf8.allSatisfy({ $0 < 0x80 }) &&
+                        !addr.utf8.contains(44) &&
+                        !(addr.utf8.last.map { ($0 >= 48 && $0 <= 57) || $0 <= 32 } ?? false)
+                    if canReuseStrippedKey {
+                        addKeyTokens(k, alsoName: false)
+                    } else {
+                        addWords(addr, alsoName: false)
+                    }
+                }
                 for alias in community.aliases { addWords(alias, alsoName: true) }
                 let idx = builtEntries.count
                 if indexByID[community.id] == nil { indexByID[community.id] = idx }
@@ -86,7 +120,7 @@ public enum FinderSearch {
             self.knownAddresses = allAddresses
             self.knownAddressSet = addrSet
             self.knownStreetKeys = streetKeys
-            self.resolver = DeliveryAddress.Resolver(knownAddresses: allAddresses)
+            self.resolver = DeliveryAddress.Resolver(precomputedUniqueAddressKeys: uniqueAddressPairs)
             self.entries = builtEntries
             self.entryByID = indexByID
         }
