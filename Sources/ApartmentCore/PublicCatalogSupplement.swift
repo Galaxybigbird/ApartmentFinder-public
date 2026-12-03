@@ -29,12 +29,13 @@ public enum PublicCatalogSupplement {
     /// Personal-only community IDs are reserved by the caller, without copying
     /// any personal records into this source catalog.
     public static func applying(_ supplement: LocalDataPack, to base: LocalDataPack?, reservingCommunityIDs: Set<String> = []) -> LocalDataPack {
-        applyingCore(supplement, to: base, reservingCommunityIDs: reservingCommunityIDs, resolveReferencePlace: nil).pack
+        applyingCore(supplement, to: base, reservingCommunityIDs: reservingCommunityIDs, useLazyReferenceResolver: false).pack
     }
 
     private static func applyingCore(_ supplement: LocalDataPack, to base: LocalDataPack?,
                                      reservingCommunityIDs: Set<String> = [],
-                                     resolveReferencePlace: ((String) -> Place?)?) -> (pack: LocalDataPack, admittedAddressKeys: [String: Set<String>], usableSourceIDs: Set<String>) {
+                                     useLazyReferenceResolver: Bool,
+                                     resolveReferencePlace: (String) -> Place? = { _ in nil }) -> (pack: LocalDataPack, admittedAddressKeys: [String: Set<String>], usableSourceIDs: Set<String>) {
         var result = base ?? supplement
         if base == nil {
             result.catalog.communities = []; result.catalog.sources = []
@@ -193,7 +194,7 @@ public enum PublicCatalogSupplement {
                 for place in result.places where neededReferenceIDs.contains(place.id) && placesByID[place.id] == nil {
                     placesByID[place.id] = place
                 }
-                if let resolveReferencePlace {
+                if useLazyReferenceResolver {
                     for refID in neededReferenceIDs {
                         if let resolved = resolveReferencePlace(refID) {
                             publicPlacesByID[refID] = resolved
@@ -251,7 +252,7 @@ public enum PublicCatalogSupplement {
                               reference.mapLabelOccurrenceID == published.mapLabelOccurrenceID,
                               reference.referenceAddresses == published.referenceAddresses,
                               Set(reference.sourceIDs) == Set(published.sourceIDs) else { continue }
-                    } else if resolveReferencePlace == nil {
+                    } else if !useLazyReferenceResolver {
                         continue
                     }
                 }
@@ -332,6 +333,7 @@ public enum PublicCatalogSupplement {
             emptyPlacesPack,
             to: base,
             reservingCommunityIDs: reservingCommunityIDs,
+            useLazyReferenceResolver: true,
             resolveReferencePlace: resolveReferencePlace
         )
         // Preserve any sources needed by lazy public places (since emptyPlacesPack had 0 places).
