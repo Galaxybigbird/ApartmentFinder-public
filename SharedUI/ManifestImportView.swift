@@ -61,7 +61,7 @@ struct ManifestImportView: View {
                                 ForEach(selection.result.warnings, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
                             }
                             if selection.result.stops.isEmpty && selection.result.errors.isEmpty {
-                                Text("This exported day contains no stops. Choose another day in OnTrac.").accessibilityIdentifier("manifest.empty")
+                                Text("This exported day contains no stops. Choose another route file.").accessibilityIdentifier("manifest.empty")
                             }
                             ForEach(selection.result.errors, id: \.self) { Text($0).foregroundStyle(.orange) }
                             Section {

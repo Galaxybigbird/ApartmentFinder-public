@@ -30,6 +30,11 @@ on:
         required: false
         type: boolean
         default: false
+      app_store_distribution:
+        description: Export an App Store-eligible build (omitting testFlightInternalTestingOnly) for public App Store release
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -113,6 +118,7 @@ jobs:
     env:
       RELEASE_ENVIRONMENT: release
       RELEASE_ACCEPTED_COMMIT: ${{ vars.RELEASE_ACCEPTED_COMMIT }}
+      ALLOW_APP_STORE_DISTRIBUTION: ${{ inputs.app_store_distribution }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

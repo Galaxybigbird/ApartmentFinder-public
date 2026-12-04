@@ -1,4 +1,5 @@
 import SwiftUI
+import MapKit
 import UniformTypeIdentifiers
 import ApartmentCore
 
@@ -212,8 +213,15 @@ private struct FinderView: View {
                             .id(RevealTarget.results)
                         if matches.isEmpty {
                             Text("Check the street address and unit. This community may still need mapping; add a pin after visiting.").foregroundStyle(.secondary)
+                            #if DEBUG
                             Button("Optional online street-address lookup") { onlineLookup = true }.font(.subheadline)
                                 .accessibilityIdentifier("finder.onlineLookup")
+                            #else
+                            if ServiceConfiguration.ready && !ServiceConfiguration.value("GeocodingProxyURL").isEmpty {
+                                Button("Optional online street-address lookup") { onlineLookup = true }.font(.subheadline)
+                                    .accessibilityIdentifier("finder.onlineLookup")
+                            }
+                            #endif
                         }
                         if matches.count > 1 { Text("Choose the matching building and floor. Repeated unit numbers remain separate.").font(.caption).foregroundStyle(.secondary) }
                         ForEach(matches.prefix(100)) { place in
@@ -460,7 +468,15 @@ private struct FinderView: View {
                       approach.kind == .entrance, approach.verification == .fieldVerified else {
                     store.errorMessage = "Add a field-verified vehicle entrance and link it as this pin's vehicle approach first."; return
                 }
-                publicDestination = approach
+                if ServiceConfiguration.ready {
+                    publicDestination = approach
+                } else {
+                    let item = MKMapItem(placemark: MKPlacemark(coordinate: approach.coordinate.cl))
+                    item.name = approach.notes.isEmpty ? "Verified vehicle entrance" : approach.notes
+                    if !item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving]) {
+                        store.errorMessage = "Apple Maps could not open this driving destination."
+                    }
+                }
             }.font(.subheadline)
             DisclosureGroup("Location sources") {
                 ForEach(store.sources(for: place)) { source in

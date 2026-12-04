@@ -14,7 +14,7 @@ enum ServiceConfiguration {
     }
     static var status: String {
         ready ? "Google navigation configured: at most 30 destination requests/day and 930/month on this phone. Provider quotas remain required."
-              : "Public-road navigation is off until a restricted Google key, verified provider quotas and matching signing ID are configured. Local maps remain available."
+              : "Offline apartment maps and Apple Maps directions are active on this iPhone."
     }
 }
 

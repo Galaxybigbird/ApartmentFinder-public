@@ -729,6 +729,38 @@ final class AppStore: ObservableObject {
         if resultCommunities.count == 1 { selectedCommunityID = resultCommunities.first }
         return found
     }
+    static let sampleManifestName = "Sample Las Vegas Route"
+    var isShowingSampleRoute: Bool { personal.activeManifest?.name == Self.sampleManifestName }
+    func loadSampleRoute() {
+        let csv = """
+        sequence,address,unit,notes
+        1,7960 Rafael Rivera Way,1011,Building 1 · Ground floor
+        2,7960 Rafael Rivera Way,1155,Building 14 · Near courtyard
+        3,7960 Rafael Rivera Way,1255,Building 24 · North side
+        4,8030 W Maule Ave,1127,Building A · Call box at gate
+        5,8030 W Maule Ave,1106,Building B · Courtyard entrance
+        6,8030 W Maule Ave,1072,Building D · South wing
+        7,6111 S Buffalo Dr,1127,Building A1 · East entry
+        8,6111 S Buffalo Dr,3127,Building A3 · Main walkway
+        """
+        do {
+            let parsed = try RouteCSV.parse(csv, knownAddresses: knownApartmentAddresses)
+            try importManifest(ManifestDocument(name: Self.sampleManifestName, result: parsed))
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+    @discardableResult
+    func clearSampleRoute() -> Bool {
+        guard isShowingSampleRoute else { return false }
+        return updatePersonal { backup in
+            backup.stops = []
+            backup.doorSelections = []
+            backup.stopCorrections = []
+            backup.miniRouteCompletions = []
+            backup.activeManifest = nil
+        }
+    }
     func hasImportedManifest(_ id: String) throws -> Bool { try document("manifest-" + id) != nil }
     func importManifest(_ document: ManifestDocument) throws {
         try persistManifest(personal.replacingManifest(document))

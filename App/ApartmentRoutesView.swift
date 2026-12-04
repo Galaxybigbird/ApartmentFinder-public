@@ -38,7 +38,7 @@ struct ApartmentRoutesView: View {
             List {
                 if store.personal.stops.isEmpty {
                     ContentUnavailableView("Your apartment deliveries", systemImage: "building.2",
-                        description: Text("Import an OnTrac manifest to prepare your apartment mini-routes."))
+                        description: Text("Import a delivery manifest (CSV or ZIP) or load a sample Las Vegas route to explore apartment mini-routes."))
                 } else {
                     Section {
                         Text("\(store.apartmentPlan.groups.count) apartments").font(.title2.bold())
@@ -57,6 +57,14 @@ struct ApartmentRoutesView: View {
                             Text(manifest.name).font(.caption).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("apartments.manifest-name")
                         }
+                        if store.isShowingSampleRoute {
+                            Button("Clear sample route", role: .destructive) {
+                                _ = store.clearSampleRoute()
+                            }
+                            .font(.subheadline)
+                            .disabled(store.deliveryCompletionPending || store.privatePackImportPending)
+                            .accessibilityIdentifier("apartments.clearSample")
+                        }
                     }
                 }
                 Section {
@@ -70,6 +78,13 @@ struct ApartmentRoutesView: View {
                         #if DEBUG
                         .modifier(SyntheticDiagnosticStatus(imports: imports))
                         #endif
+                    if store.personal.stops.isEmpty {
+                        Button("Load Sample Las Vegas Route", systemImage: "map") {
+                            store.loadSampleRoute()
+                        }
+                        .disabled(imports.loading || store.deliveryCompletionPending || store.privatePackImportPending)
+                        .accessibilityIdentifier("apartments.loadSample")
+                    }
                     if imports.loading { ProgressView("Reading manifest…") }
                     if imports.pendingCount > 0 {
                         Button("Review shared manifest") { imports.refresh(store: store, includeDeferred: true) }

@@ -1,0 +1,90 @@
+name: Capture App Store 6.9-inch Screenshots
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  screenshots:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen and generate project
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate --spec project.yml
+          mkdir -p ApartmentFinder.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+          cp Config/Iteration-Package.resolved ApartmentFinder.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+      - name: Boot 6.9-inch iPhone Simulator and capture screenshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)["devices"]
+          preferred = ["iPhone 17 Pro Max", "iPhone 16 Pro Max", "iPhone 15 Pro Max"]
+          for name in preferred:
+              for rt, devs in sorted(data.items(), reverse=True):
+                  if "iOS" not in rt: continue
+                  for d in devs:
+                      if d.get("isAvailable") and d["name"] == name:
+                          print(d["udid"]); sys.exit(0)
+          for rt, devs in sorted(data.items(), reverse=True):
+              if "iOS" not in rt: continue
+              for d in devs:
+                  if d.get("isAvailable") and "Pro Max" in d["name"]:
+                      print(d["udid"]); sys.exit(0)
+          sys.exit("No Pro Max simulator found")
+          ')
+          echo "Selected Simulator UDID: $UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl ui "$UDID" appearance dark
+          xcrun simctl status_bar "$UDID" override \
+            --time "9:41" \
+            --dataNetwork 5g \
+            --wifiMode active --wifiBars 3 \
+            --cellularMode active --cellularBars 4 \
+            --batteryState charged --batteryLevel 100
+          xcrun simctl location "$UDID" set 36.0675,-115.2630
+          xcrun simctl privacy "$UDID" grant location-always dev.galaxybigbird.ApartmentFinder || true
+          OUT_DIR="/tmp/appstore-screenshots"
+          rm -rf "$OUT_DIR" && mkdir -p "$OUT_DIR"
+
+          TEST_RUNNER_CAPTURE_APPSTORE_SCREENSHOTS=1 \
+          TEST_RUNNER_APPSTORE_SCREENSHOT_DIR="$OUT_DIR" \
+          xcodebuild test \
+            -project ApartmentFinder.xcodeproj \
+            -scheme ApartmentFinder \
+            -destination "id=$UDID" \
+            -disableAutomaticPackageResolution \
+            -onlyUsePackageVersionsFromResolvedFile \
+            -only-testing:ApartmentFinderUITests/AppStoreScreenshotTests/testCaptureAppStoreScreenshots \
+            CODE_SIGNING_ALLOWED=NO
+
+          ls -lh "$OUT_DIR"
+          python3 -c '
+          import glob, struct
+          for p in sorted(glob.glob("/tmp/appstore-screenshots/*.png")):
+              with open(p, "rb") as f:
+                  f.seek(16)
+                  w, h = struct.unpack(">II", f.read(8))
+              print(f"SCREENSHOT: {p} -> {w}x{h}")
+          '
+
+      - name: Upload screenshot artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: appstore-screenshots-69
+          path: /tmp/appstore-screenshots/*.png
+          if-no-files-found: error

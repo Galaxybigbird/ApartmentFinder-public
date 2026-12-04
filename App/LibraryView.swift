@@ -71,7 +71,14 @@ struct LibraryView: View {
     @State private var pendingBackup: Data?
     @State private var pathEditor: PathSegment?
     @State private var pinEditor: Place?
+    #if DEBUG
     @AppStorage("installationProbeCounter") private var probeCounter = 0
+    #endif
+    private var appVersionLabel: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        return build.isEmpty ? version : "\(version) (\(build))"
+    }
     var body: some View {
         NavigationStack {
             List {
@@ -80,14 +87,14 @@ struct LibraryView: View {
                     LabeledContent("Mapped unit positions",value: "\(store.unitPositionCount)")
                     LabeledContent("Verified doors",value: "\(store.verifiedDoorCount)")
                     LabeledContent("Personal pins / paths",value: "\(store.personal.places.count) / \(store.personal.paths.count)")
-                    Text("Inventory research is incomplete. Mapped unit positions do not establish exact doors.").font(.caption).foregroundStyle(.orange)
+                    Text("Mapped unit positions are reference locations; confirm exact doorways on arrival.").font(.caption).foregroundStyle(.orange)
                     Text("Map pack \(store.pack?.catalog.packVersion ?? "not loaded")").font(.caption).foregroundStyle(.secondary)
                     Text(store.packStatus).font(.caption).foregroundStyle(.secondary)
                     Button("Import private map pack", systemImage: "folder") { importingPack = true }
                         .disabled(store.privatePackImportPending || location.recordingNeedsFinish)
                     if location.recordingNeedsFinish { Text("Save the recorded path section before importing a map pack.").font(.caption) }
                     if store.privatePackImportPending { ProgressView("Importing map pack…") }
-                    Text("Select the folder containing your complete map pack. Personal pins, paths and stops stay separate.").font(.caption)
+                    Text("Select a folder containing an optional custom map pack. Personal pins, paths and stops stay separate.").font(.caption)
                 }
                 Section("Maps and navigation") {
                     Toggle("Use offline local map",isOn: $offline)
@@ -104,14 +111,21 @@ struct LibraryView: View {
                     }
                     Button("Import a backup",systemImage: "square.and.arrow.down") { importing = true }
                         .disabled(store.privatePackImportPending)
-                    Text("Export before changing the Apple signing account or deleting the app. Updates preserve your corrections separately from the research pack.").font(.caption)
+                    Text("Export a backup before changing devices or reinstalling the app. Updates preserve your corrections separately from the offline map catalog.").font(.caption)
                 }
+                Section("About & Privacy") {
+                    LabeledContent("Version", value: appVersionLabel)
+                    Link("Privacy Policy", destination: URL(string: "https://galaxybigbird.github.io/ApartmentFinder-public/privacy.html")!)
+                    Link("Support & Help", destination: URL(string: "https://galaxybigbird.github.io/ApartmentFinder-public/support.html")!)
+                }
+                #if DEBUG
                 Section("Installation check") {
                     LabeledContent("Saved test counter",value: "\(probeCounter)")
                     Button("Increase test counter") { probeCounter += 1 }
                     Text("The counter should survive app updates and weekly renewal with the same signing identity.").font(.caption)
                     Text("Signing ID: \(Bundle.main.bundleIdentifier ?? "unknown")").font(.caption.monospaced()).textSelection(.enabled)
                 }
+                #endif
                 Section("Community coverage") {
                     ForEach(store.communities) { community in
                         NavigationLink {

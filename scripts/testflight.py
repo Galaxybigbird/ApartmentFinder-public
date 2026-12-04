@@ -204,7 +204,7 @@ def prepare(directory, config):
                                 check=True, capture_output=True).stdout
     require(hashlib.sha256(public_key).hexdigest() == config['api_public_key_sha256'],
             'Upload key differs from the key verified with Apple.')
-    if os.environ.get('PUBLIC_RELEASE_CONTEXT') == 'true':
+    if os.environ.get('PUBLIC_RELEASE_CONTEXT') == 'true' and os.environ.get('ALLOW_APP_STORE_DISTRIBUTION') != 'true':
         options['testFlightInternalTestingOnly'] = True
     (directory / 'ExportOptions.plist').write_bytes(plistlib.dumps(options))
     values = {
