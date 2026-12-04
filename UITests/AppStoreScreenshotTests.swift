@@ -55,10 +55,33 @@ final class AppStoreScreenshotTests: XCTestCase {
         sleep(1)
         try snap("02-mini-route-overview.png")
 
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        func dismissSystemAlerts(timeout: TimeInterval = 3) {
+            let deadline = Date().addingTimeInterval(timeout)
+            repeat {
+                let alert = springboard.alerts.firstMatch
+                if alert.exists {
+                    for label in ["Allow While Using App", "Allow Once", "Allow", "OK"] {
+                        let btn = alert.buttons[label]
+                        if btn.exists {
+                            btn.tap()
+                            sleep(1)
+                            break
+                        }
+                    }
+                } else {
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+                }
+            } while Date() < deadline
+        }
+
         // 3. Active satellite mini-route map at 2one5
         startBtn.tap()
+        dismissSystemAlerts(timeout: 4)
         XCTAssertTrue(app.buttons["mini.delivered"].waitForExistence(timeout: 10))
+        dismissSystemAlerts(timeout: 2)
         sleep(5) // allow MapKit hybrid satellite tiles & annotations to finish rendering
+        XCTAssertFalse(springboard.alerts.firstMatch.exists, "Unexpected system alert visible during screenshot 03")
         try snap("03-active-mini-route-map.png")
 
         // 4. Finder tab with 2one5 map

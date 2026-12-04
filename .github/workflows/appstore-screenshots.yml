@@ -57,18 +57,32 @@ jobs:
             --cellularMode active --cellularBars 4 \
             --batteryState charged --batteryLevel 100
           xcrun simctl location "$UDID" set 36.0675,-115.2630
-          xcrun simctl privacy "$UDID" grant location-always dev.galaxybigbird.ApartmentFinder || true
           OUT_DIR="/tmp/appstore-screenshots"
           rm -rf "$OUT_DIR" && mkdir -p "$OUT_DIR"
 
-          TEST_RUNNER_CAPTURE_APPSTORE_SCREENSHOTS=1 \
-          TEST_RUNNER_APPSTORE_SCREENSHOT_DIR="$OUT_DIR" \
-          xcodebuild test \
+          xcodebuild build-for-testing \
             -project ApartmentFinder.xcodeproj \
             -scheme ApartmentFinder \
             -destination "id=$UDID" \
+            -derivedDataPath build/DerivedData \
             -disableAutomaticPackageResolution \
             -onlyUsePackageVersionsFromResolvedFile \
+            CODE_SIGNING_ALLOWED=NO
+
+          APP_BUNDLE="build/DerivedData/Build/Products/Debug-iphonesimulator/ApartmentFinder.app"
+          if [ -d "$APP_BUNDLE" ]; then
+            xcrun simctl install "$UDID" "$APP_BUNDLE"
+            xcrun simctl privacy "$UDID" grant location-always dev.galaxybigbird.ApartmentFinder || true
+            xcrun simctl location "$UDID" set 36.0675,-115.2630
+          fi
+
+          TEST_RUNNER_CAPTURE_APPSTORE_SCREENSHOTS=1 \
+          TEST_RUNNER_APPSTORE_SCREENSHOT_DIR="$OUT_DIR" \
+          xcodebuild test-without-building \
+            -project ApartmentFinder.xcodeproj \
+            -scheme ApartmentFinder \
+            -destination "id=$UDID" \
+            -derivedDataPath build/DerivedData \
             -only-testing:ApartmentFinderUITests/AppStoreScreenshotTests/testCaptureAppStoreScreenshots \
             CODE_SIGNING_ALLOWED=NO
 
