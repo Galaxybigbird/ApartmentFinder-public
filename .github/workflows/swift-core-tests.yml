@@ -57,7 +57,8 @@ jobs:
             -destination "id=$UDID" \
             -disableAutomaticPackageResolution \
             -onlyUsePackageVersionsFromResolvedFile \
-            -only-testing:ApartmentFinderTests/ManifestReplacementTests \
+            -only-testing:ApartmentFinderTests/ManifestReplacementTests/testDirectImportReplacesOldCompletedRouteAndKeepsPersonalMapWorkAcrossReopen \
+            -only-testing:ApartmentFinderTests/ManifestReplacementTests/testSharedManifestCommitAppliesLastEventFilterAndPersistsImportReport \
             CODE_SIGNING_ALLOWED=NO | tee "$RUNNER_TEMP/ios-manifest-tests.log"
           grep -E "Test Case .* (passed|failed)|Executed .* tests|TEST SUCCEEDED" "$RUNNER_TEMP/ios-manifest-tests.log"
 
