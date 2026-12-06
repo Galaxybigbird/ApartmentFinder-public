@@ -66,6 +66,7 @@ public enum RouteCSV {
         }
         let sequenceIndex = columns.firstIndex(of: isOnTrac ? "seq no" : "sequence")!
         let addressIndex = columns.firstIndex(of: "address")!
+        let lastEventIndex = isOnTrac ? columns.firstIndex(of: "last event") : nil
         let sourceLabels = rows.dropFirst().map { row -> String in
             guard row.fields.count == columns.count else { return "" }
             return row.fields[sequenceIndex].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -101,8 +102,11 @@ public enum RouteCSV {
             let parsed = addresses.resolve(rawAddress, unit: unit)
             guard !parsed.hasConflictingUnit else { result.errors.append("\(label): address and unit columns name different apartments."); continue }
             let notes = isOnTrac ? "" : row[columns.firstIndex(of: "notes")!].trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawLastEvent = lastEventIndex.map { row[$0].trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+            let lastEvent: String? = rawLastEvent.isEmpty ? nil : rawLastEvent
             result.stops.append(DeliveryStop(sequence: sequence, address: parsed.address, unit: parsed.unit, notes: notes,
-                                             sourceStopLabel: isOnTrac && !rawSequence.isEmpty ? rawSequence : nil))
+                                             sourceStopLabel: isOnTrac && !rawSequence.isEmpty ? rawSequence : nil,
+                                             lastEvent: lastEvent))
         }
         if rows.count > 2001 { throw CoreError("A route may contain at most 2,000 stops.") }
         return result

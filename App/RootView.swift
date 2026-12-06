@@ -61,8 +61,8 @@ struct RootView: View {
         .onChange(of: importingPack) { _, requested in SyntheticUIDiagnostics.packPickerChanged(requested) }
         #endif
         .sheet(item: $imports.request) { request in
-            ManifestImportView(documents: request.documents, sharing: false, communities: store.communities, directoryIndex: store.directoryIndex, rules: store.personal.apartmentRules, save: { document in
-                try imports.commit(document, store: store)
+            ManifestImportView(documents: request.documents, sharing: false, communities: store.communities, directoryIndex: store.directoryIndex, rules: store.personal.apartmentRules, save: { submission in
+                try imports.commit(submission.document, store: store, preserveDeliveredCompletion: submission.markDeliveredCompleted, report: submission.report)
             }, cancel: { imports.cancel() }, discard: request.shared == nil ? nil : { imports.discardPending() })
             #if DEBUG
             .onAppear { SyntheticUIDiagnostics.manifestSheetAppeared() }

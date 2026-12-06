@@ -9,6 +9,7 @@ struct ApartmentRoutesView: View {
     @State private var importing = false
     @State private var settings = false
     @State private var publicCatalogUpdates = false
+    @State private var showingRouteSummary = false
     @State private var path: [Destination] = []
     @State private var apartmentSwitchGate = NextApartmentRoute.SwitchGate()
     @AppStorage("offlineMap") private var offline = true
@@ -33,6 +34,49 @@ struct ApartmentRoutesView: View {
         path[index] = .activeMiniRoute(request.toGroupID)
         return true
     }
+    @ViewBuilder
+    private var routeStopSummaryRow: some View {
+        let report = store.personal.activeManifest?.importReport
+        let uniqueStops = report?.importedStops ?? ManifestEventSummary.uniqueStopCount(in: store.personal.stops)
+        let packages = report?.importedPackages ?? store.personal.stops.count
+        let excludedStops = report?.excludedStops ?? 0
+        let deliveredStops = report?.deliveredStops ?? 0
+        Button {
+            showingRouteSummary = true
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: deliveredStops > 0 ? "checkmark.seal.fill" : (excludedStops > 0 ? "shippingbox.fill" : "list.number"))
+                    .foregroundStyle(deliveredStops > 0 ? .green : .teal)
+                VStack(alignment: .leading, spacing: 2) {
+                    if deliveredStops > 0 {
+                        Text("\(deliveredStops) delivered \(deliveredStops == 1 ? "stop" : "stops") · \(uniqueStops) active")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.green)
+                    } else {
+                        Text("\(uniqueStops) \(uniqueStops == 1 ? "stop" : "stops") on route" + (packages != uniqueStops ? " (\(packages) pkgs)" : ""))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    if excludedStops > 0 {
+                        Text("\(excludedStops) unloaded / filtered \(excludedStops == 1 ? "stop" : "stops") excluded · Tap for breakdown")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Tap for stop count & status breakdown")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("apartments.stop-summary")
+    }
     var body: some View {
         NavigationStack(path: $path) {
             List {
@@ -56,6 +100,9 @@ struct ApartmentRoutesView: View {
                         if let manifest = store.personal.activeManifest {
                             Text(manifest.name).font(.caption).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("apartments.manifest-name")
+                        }
+                        if !store.isShowingSampleRoute {
+                            routeStopSummaryRow
                         }
                         if store.isShowingSampleRoute {
                             Button("Clear sample route", role: .destructive) {
@@ -158,6 +205,9 @@ struct ApartmentRoutesView: View {
             }
             .sheet(isPresented: $settings) { LibraryView(store: store, location: location, offline: $offline) }
             .sheet(isPresented: $publicCatalogUpdates) { PublicCatalogUpdatesView(store: store) }
+            .sheet(isPresented: $showingRouteSummary) {
+                RouteStopSummaryView(store: store) { importing = true }
+            }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.zip, .commaSeparatedText, .plainText]) { result in
                 do { imports.open(try result.get(), addresses: store.knownApartmentAddresses) }
                 catch { imports.error = error.localizedDescription }

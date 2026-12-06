@@ -762,14 +762,15 @@ final class AppStore: ObservableObject {
         }
     }
     func hasImportedManifest(_ id: String) throws -> Bool { try document("manifest-" + id) != nil }
-    func importManifest(_ document: ManifestDocument) throws {
-        try persistManifest(personal.replacingManifest(document))
+    func importManifest(_ document: ManifestDocument, preserveDeliveredCompletion: Bool = false, report: ManifestImportReport? = nil) throws {
+        try persistManifest(personal.replacingManifest(document, preserveDeliveredCompletion: preserveDeliveredCompletion, report: report))
     }
     @discardableResult
-    func importSharedManifest(_ incoming: SharedManifest) throws -> Bool {
+    func importSharedManifest(_ incoming: SharedManifest, filteredDocument: ManifestDocument? = nil, preserveDeliveredCompletion: Bool = false, report: ManifestImportReport? = nil) throws -> Bool {
         try incoming.validate()
         if try hasImportedManifest(incoming.id) { return false }
-        try persistManifest(personal.replacingManifest(incoming.document, discardingSharedThrough: incoming.createdAt), sharedID: incoming.id)
+        let targetDocument = filteredDocument ?? incoming.document
+        try persistManifest(personal.replacingManifest(targetDocument, discardingSharedThrough: incoming.createdAt, preserveDeliveredCompletion: preserveDeliveredCompletion, report: report), sharedID: incoming.id)
         return true
     }
     private func persistManifest(_ candidate: PersonalBackup, sharedID: String? = nil) throws {
@@ -804,7 +805,8 @@ final class AppStore: ObservableObject {
             current.activeManifest = ActiveManifest(name: "Restored backup",
                 sharedThrough: max(current.activeManifest?.sharedThrough ?? .distantPast, .now),
                 orderWarning: incoming.activeManifest?.orderWarning,
-                orderingVersion: incoming.activeManifest?.orderingVersion)
+                orderingVersion: incoming.activeManifest?.orderingVersion,
+                importReport: incoming.activeManifest?.importReport)
         }
         if !saved { throw CoreError(errorMessage ?? "Backup could not be saved.") }
     }

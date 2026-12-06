@@ -199,6 +199,38 @@ final class ManifestReplacementTests: XCTestCase {
         XCTAssertEqual(reopened.personal.activeManifest?.orderingVersion, 1)
     }
 
+    func testSharedManifestCommitAppliesLastEventFilterAndPersistsImportReport() throws {
+        let path = storeURL(), pending = inbox()
+        defer { try? FileManager.default.removeItem(at: pending.directory) }
+        let csv = """
+            Barcode,Last Event,Last Event Time,Last GPS Location,Seq No,Address
+            p1,Delivered,14:00,private,1,100 Fictional Manifest Rd Apt F101
+            p2,Out for Delivery,08:00,private,2,200 Fictional Manifest Rd Apt F201
+            p3,Out for Delivery,08:00,private,2,200 Fictional Manifest Rd Apt F201
+            p4,Warehouse,05:00,private,3,300 Fictional Manifest Rd Apt F301
+            """
+        let fullDoc = try document("shift-update.csv", csv)
+        let queued = try pending.enqueue(fullDoc)
+        let store = try fictionalStore(at: path)
+        let coordinator = ManifestImportCoordinator(inboxProvider: { pending })
+        coordinator.refresh(store: store)
+        let requestDoc = try XCTUnwrap(coordinator.request?.documents.first)
+        let summary = ManifestEventSummary.summarize(requestDoc.result.stops)
+        let filtered = requestDoc.filtered(by: summary.defaultSelectedKeys)
+        try coordinator.commit(filtered.document, store: store, preserveDeliveredCompletion: true, report: filtered.report)
+
+        XCTAssertTrue(try store.hasImportedManifest(queued.id))
+        XCTAssertEqual(store.personal.stops.count, 3) // Warehouse stop excluded
+        XCTAssertEqual(store.personal.stops.filter(\.completed).count, 1) // Delivered marked complete
+        XCTAssertEqual(store.personal.activeManifest?.importReport?.importedStops, 2)
+        XCTAssertEqual(store.personal.activeManifest?.importReport?.excludedStops, 1)
+        XCTAssertEqual(store.personal.activeManifest?.importReport?.deliveredStops, 1)
+
+        let reopened = try fictionalStore(at: path)
+        XCTAssertEqual(reopened.personal.stops.count, 3)
+        XCTAssertEqual(reopened.personal.activeManifest?.importReport, filtered.report)
+    }
+
     private func date(_ shared: SharedManifest, in inbox: ManifestInbox, secondsBeforeNow: TimeInterval) throws -> SharedManifest {
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(shared)) as? [String: Any])
         object["createdAt"] = Date().addingTimeInterval(-secondsBeforeNow).timeIntervalSinceReferenceDate

@@ -211,9 +211,12 @@ public struct DeliveryStop: Codable, Identifiable, Hashable, Sendable {
     public var unit: String
     public var notes: String
     public var completed: Bool
-    public init(id: String = UUID().uuidString, sequence: Int, address: String, unit: String = "", notes: String = "", completed: Bool = false, sourceStopLabel: String? = nil) {
+    /// Optional delivery status label from the manifest CSV's `Last Event` column.
+    public var lastEvent: String?
+    public init(id: String = UUID().uuidString, sequence: Int, address: String, unit: String = "", notes: String = "", completed: Bool = false, sourceStopLabel: String? = nil, lastEvent: String? = nil) {
         self.id = id; self.sequence = sequence; self.address = address; self.unit = unit; self.notes = notes; self.completed = completed
         self.sourceStopLabel = sourceStopLabel
+        self.lastEvent = lastEvent
     }
 }
 public struct CoreError: LocalizedError, Equatable {

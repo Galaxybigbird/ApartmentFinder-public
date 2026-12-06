@@ -18,8 +18,8 @@ final class ShareViewController: UIViewController {
                 let documents = try await Task.detached(priority: .userInitiated) {
                     try ManifestReader.read(data, filename: name, knownAddresses: addresses)
                 }.value
-                show(AnyView(ManifestImportView(documents: documents, sharing: true, save: { document in
-                    _ = try SharedManifestContainer.inbox().enqueue(document)
+                show(AnyView(ManifestImportView(documents: documents, sharing: true, save: { submission in
+                    _ = try SharedManifestContainer.inbox().enqueue(submission.document)
                 }, cancel: { [weak self] in self?.finish() }).tint(.teal)))
             } catch {
                 show(AnyView(VStack(spacing: 20) {

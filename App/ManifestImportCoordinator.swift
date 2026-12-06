@@ -95,14 +95,14 @@ final class ManifestImportCoordinator: ObservableObject {
         if let shared = request?.shared { deferredIDs.insert(shared.id) }
         request = nil
     }
-    func commit(_ document: ManifestDocument, store: AppStore) throws {
+    func commit(_ document: ManifestDocument, store: AppStore, preserveDeliveredCompletion: Bool = false, report: ManifestImportReport? = nil) throws {
         guard document.result.canImport else { throw CoreError("This manifest cannot be imported.") }
         if let shared = request?.shared {
-            guard try store.importSharedManifest(shared) else {
+            guard try store.importSharedManifest(shared, filteredDocument: document, preserveDeliveredCompletion: preserveDeliveredCompletion, report: report) else {
                 throw CoreError("This shared manifest was already imported. Choose the new manifest file.")
             }
         } else {
-            try store.importManifest(document)
+            try store.importManifest(document, preserveDeliveredCompletion: preserveDeliveredCompletion, report: report)
         }
         request = nil
         deferredIDs.removeAll()
