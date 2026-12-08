@@ -6,6 +6,7 @@ struct ApartmentRoutesView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var imports: ManifestImportCoordinator
     let location: LocationService
+    var onOpenFinder: (() -> Void)? = nil
     @State private var importing = false
     @State private var settings = false
     @State private var publicCatalogUpdates = false
@@ -198,6 +199,13 @@ struct ApartmentRoutesView: View {
                     Button("Pin data", systemImage: "arrow.triangle.2.circlepath") { publicCatalogUpdates = true }
                         .labelStyle(.iconOnly)
                         .accessibilityIdentifier("catalogUpdates.open")
+                }
+                if let onOpenFinder {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Search communities", systemImage: "magnifyingglass", action: onOpenFinder)
+                            .labelStyle(.iconOnly)
+                            .accessibilityIdentifier("apartments.finder")
+                    }
                 }
                 #if DEBUG
                 if UITestSupport.enabled && path.isEmpty { UITestManifestControls(imports: imports, store: store) }

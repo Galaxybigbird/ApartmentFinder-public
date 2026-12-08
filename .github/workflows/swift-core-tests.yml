@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Run public ApartmentCore Swift unit tests
-        run: swift test --disable-automatic-resolution --skip-update --filter "PublicCatalogUpdateTests|ManifestTests|ManifestEventSummaryTests|ManifestSequenceTests|Stop44ImportTests|EntranceSideEstimateTests|ApartmentRouteTests|AddressLookupTests|PersonalCommunityDirectoryTests|PublicCatalogSupplementTests"
+        run: swift test --disable-automatic-resolution --skip-update --filter "PublicCatalogUpdateTests|ManifestTests|ManifestEventSummaryTests|DeliveryPayLogTests|ManifestSequenceTests|Stop44ImportTests|EntranceSideEstimateTests|ApartmentRouteTests|AddressLookupTests|PersonalCommunityDirectoryTests|PublicCatalogSupplementTests"
 
       - name: Build iOS app + Share Extension and run ManifestReplacementTests
         if: ${{ inputs.run_ios_manifest_tests }}
@@ -59,6 +59,7 @@ jobs:
             -onlyUsePackageVersionsFromResolvedFile \
             -only-testing:ApartmentFinderTests/ManifestReplacementTests/testDirectImportReplacesOldCompletedRouteAndKeepsPersonalMapWorkAcrossReopen \
             -only-testing:ApartmentFinderTests/ManifestReplacementTests/testSharedManifestCommitAppliesLastEventFilterAndPersistsImportReport \
+            -only-testing:ApartmentFinderTests/ManifestReplacementTests/testSharedManifestLogToPayTrackerKeepsActiveRouteAndPersistsAcrossReopen \
             CODE_SIGNING_ALLOWED=NO | tee "$RUNNER_TEMP/ios-manifest-tests.log"
           grep -E "Test Case .* (passed|failed)|Executed .* tests|TEST SUCCEEDED" "$RUNNER_TEMP/ios-manifest-tests.log"
 

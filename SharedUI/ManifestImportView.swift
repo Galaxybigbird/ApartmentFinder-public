@@ -7,6 +7,8 @@ struct ManifestImportView: View {
     var communities: [Community] = []
     var directoryIndex: ApartmentRoutePlan.DirectoryIndex? = nil
     var rules: [ApartmentAddressRule] = []
+    var payRatePerStop: Double? = nil
+    var logToPayTracker: (([ManifestDocument]) throws -> Void)? = nil
     let save: (ManifestImportSubmission) throws -> Void
     let cancel: () -> Void
     var discard: (() -> Void)? = nil
@@ -100,7 +102,12 @@ struct ManifestImportView: View {
                                                 .font(.headline)
                                                 .foregroundStyle(.green)
                                                 .accessibilityIdentifier("manifest.delivered-count")
-                                            if summary.deliveredPackages != summary.deliveredUniqueStops {
+                                            if let rate = payRatePerStop, rate > 0 {
+                                                let pay = Double(summary.deliveredUniqueStops) * rate
+                                                Text(String(format: "$%.2f at $%.2f/stop", pay, rate) + (summary.deliveredPackages != summary.deliveredUniqueStops ? " · \(summary.deliveredPackages) pkgs" : ""))
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                            } else if summary.deliveredPackages != summary.deliveredUniqueStops {
                                                 Text("\(summary.deliveredPackages) delivered packages in manifest")
                                                     .font(.caption)
                                                     .foregroundStyle(.secondary)
@@ -211,6 +218,38 @@ struct ManifestImportView: View {
                             }
                             ForEach(selection.result.errors, id: \.self) { Text($0).foregroundStyle(.orange) }
                             Section {
+                                if !sharing, let logToPayTracker, summary.hasDeliveredStops {
+                                    Button {
+                                        saving = true
+                                        do {
+                                            try logToPayTracker([selection])
+                                        } catch { self.error = error.localizedDescription }
+                                        saving = false
+                                    } label: {
+                                        Label("Log \(summary.deliveredUniqueStops) Delivered Stops to Pay Tracker", systemImage: "dollarsign.circle.fill")
+                                            .foregroundStyle(.green)
+                                    }
+                                    .disabled(saving)
+                                    .accessibilityIdentifier("manifest.log-pay")
+
+                                    let deliveredDocs = documents.filter {
+                                        $0.result.canImport && ManifestEventSummary.summarize($0.result.stops).hasDeliveredStops
+                                    }
+                                    if deliveredDocs.count > 1 {
+                                        Button {
+                                            saving = true
+                                            do {
+                                                try logToPayTracker(deliveredDocs)
+                                            } catch { self.error = error.localizedDescription }
+                                            saving = false
+                                        } label: {
+                                            Label("Log All \(deliveredDocs.count) Delivered Days to Pay Tracker", systemImage: "calendar.badge.plus")
+                                                .foregroundStyle(.teal)
+                                        }
+                                        .disabled(saving)
+                                        .accessibilityIdentifier("manifest.log-pay-all")
+                                    }
+                                }
                                 Button(sharing ? "Save to ApartmentFinder" : "Import & Find Apartments") {
                                     saving = true
                                     do {
@@ -219,10 +258,12 @@ struct ManifestImportView: View {
                                             let full = selection.filtered(by: allKeys)
                                             submission = ManifestImportSubmission(document: selection, report: full.report, markDeliveredCompleted: false)
                                         } else {
+                                            let payRecord = summary.hasDeliveredStops ? DeliveryPayLog.makeRecord(from: selection) : nil
                                             submission = ManifestImportSubmission(
                                                 document: filtered.document,
                                                 report: report,
-                                                markDeliveredCompleted: markDeliveredCompleted && summary.hasDeliveredStops
+                                                markDeliveredCompleted: markDeliveredCompleted && summary.hasDeliveredStops,
+                                                payRecord: payRecord
                                             )
                                         }
                                         try save(submission)

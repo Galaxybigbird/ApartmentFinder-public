@@ -231,6 +231,44 @@ final class ManifestReplacementTests: XCTestCase {
         XCTAssertEqual(reopened.personal.activeManifest?.importReport, filtered.report)
     }
 
+    func testSharedManifestLogToPayTrackerKeepsActiveRouteAndPersistsAcrossReopen() throws {
+        let path = storeURL(), pending = inbox()
+        defer { try? FileManager.default.removeItem(at: pending.directory) }
+        let store = try fictionalStore(at: path)
+        let activeDoc = try document("morning.csv", "sequence,address,unit,notes\n1,100 Fictional Manifest Rd,F101,\n")
+        try store.importManifest(activeDoc)
+        XCTAssertTrue(store.updatePaySettings(DeliveryPaySettings(ratePerStop: 1.75, weekStartWeekday: 1)))
+
+        let eodCSV = """
+            Barcode,Last Event,Last Event Time,Last GPS Location,Seq No,Address
+            p1,Delivered,14:00,private,1,100 Fictional Manifest Rd Apt F101
+            p2,Delivered,14:00,private,1,100 Fictional Manifest Rd Apt F101
+            p3,Delivered,14:30,private,2,200 Fictional Manifest Rd Apt F201
+            p4,Warehouse,05:00,private,3,300 Fictional Manifest Rd Apt F301
+            """
+        let eodDoc = try document("2026-12-07.csv", eodCSV)
+        let queued = try pending.enqueue(eodDoc)
+        let coordinator = ManifestImportCoordinator(inboxProvider: { pending })
+        coordinator.refresh(store: store)
+        let requestDocs = try XCTUnwrap(coordinator.request?.documents)
+        try coordinator.logToPayTracker(requestDocs, store: store)
+
+        // Active Apartments route stays intact while Pay Tracker logs 2 unique Delivered stops.
+        XCTAssertEqual(store.personal.stops.count, 1)
+        XCTAssertEqual(store.personal.activeManifest?.name, "morning.csv")
+        XCTAssertTrue(try store.hasImportedManifest(queued.id))
+        XCTAssertEqual(store.personal.deliveryLog.count, 1)
+        XCTAssertEqual(store.personal.deliveryLog[0].dayKey, "2026-12-07")
+        XCTAssertEqual(store.personal.deliveryLog[0].deliveredStops, 2)
+        XCTAssertEqual(store.personal.deliveryLog[0].deliveredPackages, 3)
+        XCTAssertEqual(store.personal.deliveryLog[0].notLoadedStops, 1)
+        XCTAssertEqual(store.personal.deliveryLog[0].earnings(defaultRate: store.personal.paySettings.ratePerStop), 3.50, accuracy: 0.001)
+
+        let reopened = try fictionalStore(at: path)
+        XCTAssertEqual(reopened.personal.deliveryLog, store.personal.deliveryLog)
+        XCTAssertEqual(reopened.personal.paySettings.ratePerStop, 1.75)
+    }
+
     private func date(_ shared: SharedManifest, in inbox: ManifestInbox, secondsBeforeNow: TimeInterval) throws -> SharedManifest {
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(shared)) as? [String: Any])
         object["createdAt"] = Date().addingTimeInterval(-secondsBeforeNow).timeIntervalSinceReferenceDate

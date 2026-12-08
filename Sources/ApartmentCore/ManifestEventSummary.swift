@@ -369,10 +369,12 @@ public struct ManifestImportSubmission: Sendable {
     public let document: ManifestDocument
     public let report: ManifestImportReport
     public let markDeliveredCompleted: Bool
-    public init(document: ManifestDocument, report: ManifestImportReport, markDeliveredCompleted: Bool = false) {
+    public let payRecord: DeliveryDayRecord?
+    public init(document: ManifestDocument, report: ManifestImportReport, markDeliveredCompleted: Bool = false, payRecord: DeliveryDayRecord? = nil) {
         self.document = document
         self.report = report
         self.markDeliveredCompleted = markDeliveredCompleted
+        self.payRecord = payRecord
     }
 }
 

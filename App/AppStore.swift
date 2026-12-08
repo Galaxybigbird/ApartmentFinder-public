@@ -762,15 +762,71 @@ final class AppStore: ObservableObject {
         }
     }
     func hasImportedManifest(_ id: String) throws -> Bool { try document("manifest-" + id) != nil }
-    func importManifest(_ document: ManifestDocument, preserveDeliveredCompletion: Bool = false, report: ManifestImportReport? = nil) throws {
-        try persistManifest(personal.replacingManifest(document, preserveDeliveredCompletion: preserveDeliveredCompletion, report: report))
+    func importManifest(_ document: ManifestDocument, preserveDeliveredCompletion: Bool = false, report: ManifestImportReport? = nil, payRecord: DeliveryDayRecord? = nil) throws {
+        var candidate = try personal.replacingManifest(document, preserveDeliveredCompletion: preserveDeliveredCompletion, report: report)
+        if let payRecord, payRecord.effectiveDeliveredStops > 0 {
+            candidate.deliveryLog = DeliveryPayLog.upserting([payRecord], into: candidate.deliveryLog)
+        }
+        try persistManifest(candidate)
     }
     @discardableResult
-    func importSharedManifest(_ incoming: SharedManifest, filteredDocument: ManifestDocument? = nil, preserveDeliveredCompletion: Bool = false, report: ManifestImportReport? = nil) throws -> Bool {
+    func importSharedManifest(_ incoming: SharedManifest, filteredDocument: ManifestDocument? = nil, preserveDeliveredCompletion: Bool = false, report: ManifestImportReport? = nil, payRecord: DeliveryDayRecord? = nil) throws -> Bool {
         try incoming.validate()
         if try hasImportedManifest(incoming.id) { return false }
         let targetDocument = filteredDocument ?? incoming.document
-        try persistManifest(personal.replacingManifest(targetDocument, discardingSharedThrough: incoming.createdAt, preserveDeliveredCompletion: preserveDeliveredCompletion, report: report), sharedID: incoming.id)
+        var candidate = try personal.replacingManifest(targetDocument, discardingSharedThrough: incoming.createdAt, preserveDeliveredCompletion: preserveDeliveredCompletion, report: report)
+        if let payRecord, payRecord.effectiveDeliveredStops > 0 {
+            candidate.deliveryLog = DeliveryPayLog.upserting([payRecord], into: candidate.deliveryLog)
+        }
+        try persistManifest(candidate, sharedID: incoming.id)
+        return true
+    }
+    @discardableResult
+    func logDeliveryDays(_ records: [DeliveryDayRecord], preserveManualFields: Bool = true) -> Bool {
+        guard !records.isEmpty else { return false }
+        return updatePersonal { backup in
+            backup.deliveryLog = DeliveryPayLog.upserting(records, into: backup.deliveryLog, preserveManualFields: preserveManualFields)
+        }
+    }
+    @discardableResult
+    func saveDeliveryDay(_ record: DeliveryDayRecord, replacingDayKey oldKey: String? = nil) -> Bool {
+        updatePersonal { backup in
+            if let oldKey, oldKey != record.dayKey {
+                backup.deliveryLog.removeAll { $0.dayKey == oldKey }
+            }
+            backup.deliveryLog = DeliveryPayLog.upserting([record], into: backup.deliveryLog, preserveManualFields: false)
+        }
+    }
+    @discardableResult
+    func deleteDeliveryDay(dayKey: String) -> Bool {
+        updatePersonal { backup in
+            backup.deliveryLog.removeAll { $0.dayKey == dayKey }
+        }
+    }
+    @discardableResult
+    func updatePaySettings(_ settings: DeliveryPaySettings) -> Bool {
+        updatePersonal { backup in
+            backup.paySettings = settings
+        }
+    }
+    @discardableResult
+    func logSharedManifestToPayTracker(_ incoming: SharedManifest, records: [DeliveryDayRecord]) throws -> Bool {
+        try incoming.validate()
+        if try hasImportedManifest(incoming.id) { return false }
+        guard !records.isEmpty else { throw CoreError("No delivered stops were found to log.") }
+        var candidate = personal
+        candidate.deliveryLog = DeliveryPayLog.upserting(records, into: candidate.deliveryLog)
+        if let current = candidate.activeManifest {
+            candidate.activeManifest = ActiveManifest(
+                id: current.id,
+                name: current.name,
+                sharedThrough: max(current.sharedThrough, incoming.createdAt),
+                orderWarning: current.orderWarning,
+                orderingVersion: current.orderingVersion,
+                importReport: current.importReport
+            )
+        }
+        try persistManifest(candidate, sharedID: incoming.id)
         return true
     }
     private func persistManifest(_ candidate: PersonalBackup, sharedID: String? = nil) throws {
@@ -801,6 +857,8 @@ final class AppStore: ObservableObject {
             current.doorSelections = incoming.doorSelections
             current.stopCorrections = incoming.stopCorrections
             current.miniRouteCompletions = []
+            current.deliveryLog = DeliveryPayLog.merged(current: current.deliveryLog, incoming: incoming.deliveryLog)
+            current.paySettings = incoming.paySettings
             // A backup restore also replaces the route; older queued shares must not revive it.
             current.activeManifest = ActiveManifest(name: "Restored backup",
                 sharedThrough: max(current.activeManifest?.sharedThrough ?? .distantPast, .now),

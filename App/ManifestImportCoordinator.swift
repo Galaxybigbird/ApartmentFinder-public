@@ -95,14 +95,14 @@ final class ManifestImportCoordinator: ObservableObject {
         if let shared = request?.shared { deferredIDs.insert(shared.id) }
         request = nil
     }
-    func commit(_ document: ManifestDocument, store: AppStore, preserveDeliveredCompletion: Bool = false, report: ManifestImportReport? = nil) throws {
+    func commit(_ document: ManifestDocument, store: AppStore, preserveDeliveredCompletion: Bool = false, report: ManifestImportReport? = nil, payRecord: DeliveryDayRecord? = nil) throws {
         guard document.result.canImport else { throw CoreError("This manifest cannot be imported.") }
         if let shared = request?.shared {
-            guard try store.importSharedManifest(shared, filteredDocument: document, preserveDeliveredCompletion: preserveDeliveredCompletion, report: report) else {
+            guard try store.importSharedManifest(shared, filteredDocument: document, preserveDeliveredCompletion: preserveDeliveredCompletion, report: report, payRecord: payRecord) else {
                 throw CoreError("This shared manifest was already imported. Choose the new manifest file.")
             }
         } else {
-            try store.importManifest(document, preserveDeliveredCompletion: preserveDeliveredCompletion, report: report)
+            try store.importManifest(document, preserveDeliveredCompletion: preserveDeliveredCompletion, report: report, payRecord: payRecord)
         }
         request = nil
         deferredIDs.removeAll()
@@ -115,6 +115,33 @@ final class ManifestImportCoordinator: ObservableObject {
         } catch {
             pendingCount = 0
             self.error = "Your new manifest is loaded. Older shared files could not be cleared yet: \(error.localizedDescription)"
+        }
+    }
+    func logToPayTracker(_ documents: [ManifestDocument], store: AppStore) throws {
+        let records = documents
+            .filter { $0.result.canImport }
+            .map { DeliveryPayLog.makeRecord(from: $0) }
+            .filter { $0.deliveredStops > 0 }
+        guard !records.isEmpty else {
+            throw CoreError("No Delivered stops were found in this manifest.")
+        }
+        if let shared = request?.shared {
+            guard try store.logSharedManifestToPayTracker(shared, records: records) else {
+                throw CoreError("This shared manifest was already logged.")
+            }
+        } else {
+            guard store.logDeliveryDays(records) else {
+                throw CoreError(store.errorMessage ?? "Could not save stops to Pay Tracker.")
+            }
+        }
+        request = nil
+        deferredIDs.removeAll()
+        do {
+            let inbox = try inboxProvider()
+            if let cutoff = store.personal.activeManifest?.sharedThrough { try inbox.remove(through: cutoff) }
+            pendingCount = try inbox.pending().count
+        } catch {
+            pendingCount = 0
         }
     }
     func discardUnreadable(_ issue: ManifestInboxIssue) {

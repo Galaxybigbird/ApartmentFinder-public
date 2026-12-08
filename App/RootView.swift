@@ -12,8 +12,9 @@ struct RootView: View {
     @AppStorage("offlineMap") private var offline = true
     @State private var selectedTab = RootTab.apartments
     @State private var importingPack = false
+    @State private var showingFinder = false
     @Environment(\.scenePhase) private var scenePhase
-    private enum RootTab: Hashable { case apartments, finder }
+    private enum RootTab: Hashable { case apartments, tracker }
     var body: some View {
         // Allocate banner space outside navigation bars, keeping their controls reachable.
         VStack(spacing: 0) {
@@ -36,13 +37,12 @@ struct RootView: View {
             }
             // Stable slots retain both navigation stacks and maps when the banner disappears.
             TabView(selection: $selectedTab) {
-                ApartmentRoutesView(store: store, imports: imports, location: location)
+                ApartmentRoutesView(store: store, imports: imports, location: location, onOpenFinder: { showingFinder = true })
                     .tabItem { Label("Apartments", systemImage: "building.2") }
                     .tag(RootTab.apartments)
-                FinderView(store: store, location: location, navigation: finderNavigation,
-                           offline: $offline)
-                    .tabItem { Label("Finder", systemImage: "magnifyingglass") }
-                    .tag(RootTab.finder)
+                PayTrackerView(store: store, imports: imports)
+                    .tabItem { Label("Stops & Pay", systemImage: "dollarsign.circle.fill") }
+                    .tag(RootTab.tracker)
             }
             .disabled(store.privatePackImportPending)
         }
@@ -60,10 +60,33 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in SyntheticUIDiagnostics.sceneChanged(phase, store: store, imports: imports) }
         .onChange(of: importingPack) { _, requested in SyntheticUIDiagnostics.packPickerChanged(requested) }
         #endif
+        .sheet(isPresented: $showingFinder) {
+            FinderView(store: store, location: location, navigation: finderNavigation, offline: $offline, onDismiss: { showingFinder = false })
+        }
         .sheet(item: $imports.request) { request in
-            ManifestImportView(documents: request.documents, sharing: false, communities: store.communities, directoryIndex: store.directoryIndex, rules: store.personal.apartmentRules, save: { submission in
-                try imports.commit(submission.document, store: store, preserveDeliveredCompletion: submission.markDeliveredCompleted, report: submission.report)
-            }, cancel: { imports.cancel() }, discard: request.shared == nil ? nil : { imports.discardPending() })
+            ManifestImportView(
+                documents: request.documents,
+                sharing: false,
+                communities: store.communities,
+                directoryIndex: store.directoryIndex,
+                rules: store.personal.apartmentRules,
+                payRatePerStop: store.personal.paySettings.ratePerStop,
+                logToPayTracker: { docs in
+                    try imports.logToPayTracker(docs, store: store)
+                    selectedTab = .tracker
+                },
+                save: { submission in
+                    try imports.commit(
+                        submission.document,
+                        store: store,
+                        preserveDeliveredCompletion: submission.markDeliveredCompleted,
+                        report: submission.report,
+                        payRecord: submission.payRecord
+                    )
+                },
+                cancel: { imports.cancel() },
+                discard: request.shared == nil ? nil : { imports.discardPending() }
+            )
             #if DEBUG
             .onAppear { SyntheticUIDiagnostics.manifestSheetAppeared() }
             #endif
@@ -88,6 +111,7 @@ private struct FinderView: View {
     let location: LocationService
     @ObservedObject var navigation: LocalNavigation
     @Binding var offline: Bool
+    var onDismiss: (() -> Void)? = nil
     @State private var initialized = false
     @State private var appliedPackRevision: UInt64 = 0
     @State private var appliedPublicDataRevision: UInt64 = 0
@@ -242,9 +266,13 @@ private struct FinderView: View {
             .navigationTitle("ApartmentFinder").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Pin data", systemImage: "arrow.triangle.2.circlepath") { publicCatalogUpdates = true }
-                        .labelStyle(.iconOnly)
-                        .accessibilityIdentifier("catalogUpdates.open")
+                    if let onDismiss {
+                        Button("Done", action: onDismiss)
+                    } else {
+                        Button("Pin data", systemImage: "arrow.triangle.2.circlepath") { publicCatalogUpdates = true }
+                            .labelStyle(.iconOnly)
+                            .accessibilityIdentifier("catalogUpdates.open")
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Edit search", systemImage: "magnifyingglass") {
