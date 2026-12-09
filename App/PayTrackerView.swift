@@ -52,6 +52,23 @@ struct PayTrackerView: View {
         return names[idx]
     }
 
+    private var unloggedActiveRouteRecord: DeliveryDayRecord? {
+        guard !store.personal.stops.isEmpty,
+              !store.isShowingSampleRoute,
+              let manifest = store.personal.activeManifest else { return nil }
+        let record = DeliveryPayLog.makeRecord(
+            fromStops: store.personal.stops,
+            manifestName: manifest.name,
+            importReport: manifest.importReport
+        )
+        guard record.effectiveDeliveredStops > 0 else { return nil }
+        if let existing = store.personal.deliveryLog.first(where: { $0.dayKey == record.dayKey }),
+           existing.effectiveDeliveredStops >= record.effectiveDeliveredStops {
+            return nil
+        }
+        return record
+    }
+
     var body: some View {
         let summary = DeliveryPayLog.summarize(
             records: store.personal.deliveryLog,
@@ -133,6 +150,34 @@ struct PayTrackerView: View {
                 }
 
                 Section {
+                    if let activeCandidate = unloggedActiveRouteRecord {
+                        let dateText = DeliveryPayLog.date(fromDayKey: activeCandidate.dayKey).map { Self.dayTitleFormatter.string(from: $0) } ?? activeCandidate.dayKey
+                        Button {
+                            if store.logDeliveryDays([activeCandidate], preserveManualFields: true) {
+                                editingRecord = store.personal.deliveryLog.first { $0.dayKey == activeCandidate.dayKey }
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "clock.arrow.circlepath")
+                                    .foregroundStyle(.green)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Log Active Route · \(dateText)")
+                                        .font(.headline)
+                                        .foregroundStyle(.green)
+                                    Text("\(activeCandidate.deliveredStops) stops (\(money(activeCandidate.earnings(defaultRate: settings.ratePerStop)))) · Forgot last night? Tap to log & adjust.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .accessibilityIdentifier("payTracker.logActiveRoute")
+                    }
+
                     Button {
                         importingFile = true
                     } label: {
@@ -140,10 +185,10 @@ struct PayTrackerView: View {
                             Image(systemName: "square.and.arrow.down.fill")
                                 .foregroundStyle(.teal)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Import End-of-Day Manifest")
+                                Text("Import Manifest (End-of-Day or Yesterday)")
                                     .font(.headline)
                                     .foregroundStyle(.primary)
-                                Text("Counts delivered stops from CSV or ZIP & calculates pay")
+                                Text("Counts Delivered or Loaded stops from CSV/ZIP & calculates pay")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -309,6 +354,21 @@ struct PayTrackerView: View {
                             .padding(.vertical, 2)
                             .background(Color.orange.opacity(0.18), in: Capsule())
                             .foregroundStyle(.orange)
+                    } else if record.extraRecipientStops > 0 {
+                        Text("+\(record.extraRecipientStops) multi-rec")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.teal.opacity(0.18), in: Capsule())
+                            .foregroundStyle(.teal)
+                    }
+                    if record.countSource == .loaded {
+                        Text("Loaded")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.blue.opacity(0.16), in: Capsule())
+                            .foregroundStyle(.blue)
                     }
                 }
                 HStack(spacing: 6) {
@@ -537,7 +597,8 @@ private struct ManualDeliveryDaySheet: View {
                             updatedAt: Date(),
                             deliveredStops: stops,
                             deliveredPackages: stops,
-                            notes: notes.trimmingCharacters(in: .whitespacesAndNewlines)
+                            notes: notes.trimmingCharacters(in: .whitespacesAndNewlines),
+                            countSource: .manual
                         )
                         onSave(record)
                         dismiss()
@@ -669,6 +730,71 @@ private struct DeliveryDayDetailSheet: View {
                     }
                 }
 
+                if let multiStops = record.multiPackageStops, !multiStops.isEmpty {
+                    Section {
+                        ForEach(multiStops.indices, id: \.self) { idx in
+                            let item = multiStops[idx]
+                            let totalCounted = 1 + item.extraRecipients
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Stop \(item.stopLabel) · \(item.address)" + (item.unit.isEmpty ? "" : " #\(item.unit)"))
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(2)
+                                    Text("\(item.packageCount) packages at same address" + (item.extraRecipients > 0 ? " · +\(item.extraRecipients) extra recipient" : ""))
+                                        .font(.caption2)
+                                        .foregroundStyle(item.extraRecipients > 0 ? Color.teal : Color.secondary)
+                                }
+                                Spacer()
+                                HStack(spacing: 6) {
+                                    Button {
+                                        if var list = record.multiPackageStops, list[idx].extraRecipients > 0 {
+                                            list[idx].extraRecipients -= 1
+                                            record.multiPackageStops = list
+                                        }
+                                    } label: {
+                                        Image(systemName: "minus.circle.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(item.extraRecipients > 0 ? Color.secondary : Color.secondary.opacity(0.3))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(item.extraRecipients == 0)
+
+                                    Text("\(totalCounted)")
+                                        .font(.subheadline.weight(.bold))
+                                        .monospacedDigit()
+                                        .frame(minWidth: 20)
+                                        .foregroundStyle(item.extraRecipients > 0 ? Color.green : Color.primary)
+
+                                    Button {
+                                        if var list = record.multiPackageStops, list[idx].extraRecipients < list[idx].maxExtraRecipients {
+                                            list[idx].extraRecipients += 1
+                                            record.multiPackageStops = list
+                                        }
+                                    } label: {
+                                        Image(systemName: "plus.circle.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(item.extraRecipients < item.maxExtraRecipients ? Color.teal : Color.secondary.opacity(0.3))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(item.extraRecipients >= item.maxExtraRecipients)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    } header: {
+                        HStack {
+                            Text("Multi-package addresses (\(multiStops.count))")
+                            Spacer()
+                            if record.extraRecipientStops > 0 {
+                                Text("+\(record.extraRecipientStops) stops")
+                                    .foregroundStyle(.teal)
+                            }
+                        }
+                    } footer: {
+                        Text("CSV exports do not include recipient names. Tap + on any same-address stop where packages had different contact names so it counts as 2+ stops.")
+                    }
+                }
+
                 Section {
                     HStack {
                         Text("Manual stop override")
@@ -795,9 +921,14 @@ private struct PayManifestImportSheet: View {
                                             .font(.subheadline.weight(.semibold))
                                             .foregroundStyle(.primary)
                                             .lineLimit(1)
-                                        Text("\(item.record.deliveredStops) delivered · \(item.record.totalManifestStops) total" + (item.record.notLoadedStops > 0 ? " · \(item.record.notLoadedStops) unloaded" : ""))
+                                        Text("\(item.record.effectiveDeliveredStops) \(item.record.countSource == .loaded ? "loaded" : "delivered") · \(item.record.totalManifestStops) total" + (item.record.notLoadedStops > 0 ? " · \(item.record.notLoadedStops) unloaded" : ""))
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
+                                        if let multi = item.record.multiPackageStops, !multi.isEmpty {
+                                            Text("\(multi.count) multi-package \(multi.count == 1 ? "address" : "addresses") · tap day after saving to add +1 for 2-recipient stops")
+                                                .font(.caption2)
+                                                .foregroundStyle(.teal)
+                                        }
                                     }
                                     Spacer()
                                     Text(String(format: "$%.2f", item.record.earnings(defaultRate: defaultRate)))

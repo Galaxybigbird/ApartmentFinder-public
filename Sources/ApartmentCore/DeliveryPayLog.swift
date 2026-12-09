@@ -19,6 +19,22 @@ public struct DeliveryPaySettings: Codable, Equatable, Hashable, Sendable {
 
 /// One day's logged delivered stop and pay record derived from an exported manifest (or manual entry).
 public struct DeliveryDayRecord: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public enum CountSource: String, Codable, Equatable, Hashable, Sendable {
+        case delivered
+        case loaded
+        case allStops
+        case manual
+
+        public var badgeLabel: String {
+            switch self {
+            case .delivered: return "Delivered"
+            case .loaded: return "From Loaded"
+            case .allStops: return "All stops"
+            case .manual: return "Manual"
+            }
+        }
+    }
+
     /// Local calendar date key in `YYYY-MM-DD` format so re-importing the same day updates it cleanly.
     public var id: String { dayKey }
     public var dayKey: String
@@ -40,6 +56,10 @@ public struct DeliveryDayRecord: Codable, Identifiable, Equatable, Hashable, Sen
     public var notes: String
     /// Full `Last Event` breakdown from the imported manifest (`included` indicates counted toward paid stops).
     public var statuses: [ManifestImportReport.StatusEntry]
+    /// Which manifest status tier supplied `deliveredStops` (optional for legacy backup compatibility).
+    public var countSource: CountSource?
+    /// Same-address/unit stops with 2+ packages so the driver can add +1 for separate recipients.
+    public var multiPackageStops: [ManifestMultiPackageStop]?
 
     public init(
         dayKey: String,
@@ -55,7 +75,9 @@ public struct DeliveryDayRecord: Codable, Identifiable, Equatable, Hashable, Sen
         manualStopOverride: Int? = nil,
         ratePerStopOverride: Double? = nil,
         notes: String = "",
-        statuses: [ManifestImportReport.StatusEntry] = []
+        statuses: [ManifestImportReport.StatusEntry] = [],
+        countSource: CountSource? = nil,
+        multiPackageStops: [ManifestMultiPackageStop]? = nil
     ) {
         self.dayKey = dayKey
         self.manifestName = manifestName
@@ -75,10 +97,17 @@ public struct DeliveryDayRecord: Codable, Identifiable, Equatable, Hashable, Sen
         }
         self.notes = notes
         self.statuses = statuses
+        self.countSource = countSource
+        self.multiPackageStops = multiPackageStops
+    }
+
+    public var extraRecipientStops: Int {
+        (multiPackageStops ?? []).reduce(0) { $0 + max(0, $1.extraRecipients) }
     }
 
     public var effectiveDeliveredStops: Int {
-        max(0, manualStopOverride ?? deliveredStops)
+        if let override = manualStopOverride { return max(0, override) }
+        return max(0, deliveredStops + extraRecipientStops)
     }
 
     public func effectiveRate(defaultRate: Double) -> Double {
@@ -96,7 +125,8 @@ public struct DeliveryDayRecord: Codable, Identifiable, Equatable, Hashable, Sen
         totalManifestStops >= 0 && totalManifestPackages >= 0 &&
         notLoadedStops >= 0 && exceptionStops >= 0 && remainingLoadedStops >= 0 &&
         (manualStopOverride == nil || manualStopOverride! >= 0) &&
-        (ratePerStopOverride == nil || (ratePerStopOverride!.isFinite && ratePerStopOverride! >= 0))
+        (ratePerStopOverride == nil || (ratePerStopOverride!.isFinite && ratePerStopOverride! >= 0)) &&
+        (multiPackageStops ?? []).allSatisfy { $0.packageCount >= 2 && $0.extraRecipients >= 0 && $0.extraRecipients <= $0.maxExtraRecipients }
     }
 
     /// Recomputes `deliveredStops` and `deliveredPackages` from whichever `statuses` entries
@@ -239,43 +269,120 @@ public enum DeliveryPayLog {
         return dayKey(for: fallbackDate, calendar: calendar)
     }
 
-    /// Builds a `DeliveryDayRecord` from a parsed `ManifestDocument`, counting exact unique `Delivered` stops
-    /// and preserving the full `Last Event` breakdown for inspection or toggling.
+    /// Builds a `DeliveryDayRecord` from a parsed `ManifestDocument`.
+    /// Uses `Delivered` stops when present; if a manifest only contains `Loaded` statuses
+    /// (common when exporting the morning after), counts `Loaded` stops automatically while
+    /// excluding `Not loaded` / unscanned rows. Also captures multi-package same-address stops.
     public static func makeRecord(
         from document: ManifestDocument,
         dayKey overrideDayKey: String? = nil,
         fallbackDate: Date = Date(),
         calendar: Calendar = .current
     ) -> DeliveryDayRecord {
-        let summary = ManifestEventSummary.summarize(document.result.stops)
-        let key = overrideDayKey ?? inferDayKey(from: document.name, fallbackDate: fallbackDate, calendar: calendar)
-        let statuses = summary.groups.map { group in
-            ManifestImportReport.StatusEntry(
-                key: group.key,
-                label: group.label,
-                kind: group.kind,
-                uniqueStopCount: group.uniqueStopCount,
-                packageCount: group.packageCount,
-                included: group.kind == .delivered
-            )
-        }
-        return DeliveryDayRecord(
-            dayKey: key,
-            manifestName: URL(fileURLWithPath: document.name).lastPathComponent,
-            updatedAt: fallbackDate,
-            deliveredStops: summary.deliveredUniqueStops,
-            deliveredPackages: summary.deliveredPackages,
-            totalManifestStops: summary.totalUniqueStops,
-            totalManifestPackages: summary.totalPackages,
-            notLoadedStops: summary.notLoadedUniqueStops,
-            exceptionStops: summary.exceptionUniqueStops,
-            remainingLoadedStops: summary.loadedUniqueStops,
-            statuses: statuses
+        makeRecord(
+            fromStops: document.result.stops,
+            manifestName: document.name,
+            dayKey: overrideDayKey,
+            fallbackDate: fallbackDate,
+            calendar: calendar
         )
     }
 
-    /// Upserts incoming records by `dayKey`, preserving any existing notes/overrides unless replaced explicitly,
-    /// and returns the log sorted newest-day-first.
+    /// Builds a `DeliveryDayRecord` directly from a stop list (e.g., an active route still loaded on
+    /// the Apartments tab the next morning).
+    public static func makeRecord(
+        fromStops stops: [DeliveryStop],
+        manifestName: String,
+        importReport: ManifestImportReport? = nil,
+        dayKey overrideDayKey: String? = nil,
+        fallbackDate: Date = Date(),
+        calendar: Calendar = .current
+    ) -> DeliveryDayRecord {
+        let summary = ManifestEventSummary.summarize(stops)
+        let key = overrideDayKey ?? inferDayKey(from: manifestName, fallbackDate: fallbackDate, calendar: calendar)
+
+        let countSource: DeliveryDayRecord.CountSource
+        let countedKinds: Set<ManifestEventKind>
+        let countedStops: Int
+        let countedPackages: Int
+
+        if summary.hasDeliveredStops {
+            countSource = .delivered
+            countedKinds = [.delivered]
+            countedStops = summary.deliveredUniqueStops
+            countedPackages = summary.deliveredPackages
+        } else if summary.hasLoadedStops {
+            countSource = .loaded
+            countedKinds = [.loaded]
+            countedStops = summary.loadedUniqueStops
+            countedPackages = summary.loadedPackages
+        } else if summary.hasEventData {
+            let nonBlankKinds = Set(summary.groups.filter { $0.kind != .notLoaded }.map(\.kind))
+            if !nonBlankKinds.isEmpty {
+                countSource = .allStops
+                countedKinds = nonBlankKinds
+                let matching = stops.filter { nonBlankKinds.contains(ManifestEventKind.classify($0.lastEvent)) }
+                countedStops = ManifestEventSummary.uniqueStopCount(in: matching)
+                countedPackages = matching.count
+            } else {
+                countSource = .allStops
+                countedKinds = Set(ManifestEventKind.allCases)
+                countedStops = summary.totalUniqueStops
+                countedPackages = summary.totalPackages
+            }
+        } else {
+            countSource = .allStops
+            countedKinds = Set(ManifestEventKind.allCases)
+            countedStops = summary.totalUniqueStops
+            countedPackages = summary.totalPackages
+        }
+
+        let statuses: [ManifestImportReport.StatusEntry]
+        if let importReport, !importReport.statuses.isEmpty, summary.notLoadedPackages == 0 && importReport.excludedPackages > 0 {
+            statuses = importReport.statuses.map { entry in
+                ManifestImportReport.StatusEntry(
+                    key: entry.key,
+                    label: entry.label,
+                    kind: entry.kind,
+                    uniqueStopCount: entry.uniqueStopCount,
+                    packageCount: entry.packageCount,
+                    included: countedKinds.contains(entry.kind)
+                )
+            }
+        } else {
+            statuses = summary.groups.map { group in
+                ManifestImportReport.StatusEntry(
+                    key: group.key,
+                    label: group.label,
+                    kind: group.kind,
+                    uniqueStopCount: group.uniqueStopCount,
+                    packageCount: group.packageCount,
+                    included: countedKinds.contains(group.kind)
+                )
+            }
+        }
+
+        let multiPackage = ManifestEventSummary.multiPackageStops(in: stops, matchingKinds: countedKinds)
+
+        return DeliveryDayRecord(
+            dayKey: key,
+            manifestName: URL(fileURLWithPath: manifestName).lastPathComponent,
+            updatedAt: fallbackDate,
+            deliveredStops: countedStops,
+            deliveredPackages: countedPackages,
+            totalManifestStops: importReport?.totalManifestStops ?? summary.totalUniqueStops,
+            totalManifestPackages: importReport?.totalManifestPackages ?? summary.totalPackages,
+            notLoadedStops: max(summary.notLoadedUniqueStops, importReport?.excludedStops ?? 0),
+            exceptionStops: summary.exceptionUniqueStops,
+            remainingLoadedStops: countSource == .delivered ? summary.loadedUniqueStops : 0,
+            statuses: statuses,
+            countSource: countSource,
+            multiPackageStops: multiPackage.isEmpty ? nil : multiPackage
+        )
+    }
+
+    /// Upserts incoming records by `dayKey`, preserving any existing notes/overrides/extra-recipient
+    /// selections unless replaced explicitly, and returns the log sorted newest-day-first.
     public static func upserting(_ incoming: [DeliveryDayRecord], into existing: [DeliveryDayRecord], preserveManualFields: Bool = true) -> [DeliveryDayRecord] {
         var byKey = Dictionary(existing.map { ($0.dayKey, $0) }, uniquingKeysWith: { a, b in a.updatedAt >= b.updatedAt ? a : b })
         for var record in incoming {
@@ -283,6 +390,16 @@ public enum DeliveryPayLog {
                 if record.notes.isEmpty && !prior.notes.isEmpty { record.notes = prior.notes }
                 if record.ratePerStopOverride == nil && prior.ratePerStopOverride != nil {
                     record.ratePerStopOverride = prior.ratePerStopOverride
+                }
+                if let priorMulti = prior.multiPackageStops, let incomingMulti = record.multiPackageStops {
+                    let priorExtra = Dictionary(priorMulti.map { ($0.id, $0.extraRecipients) }, uniquingKeysWith: { first, _ in first })
+                    record.multiPackageStops = incomingMulti.map { stop in
+                        var copy = stop
+                        if copy.extraRecipients == 0, let savedExtra = priorExtra[stop.id], savedExtra > 0 {
+                            copy.extraRecipients = min(savedExtra, copy.maxExtraRecipients)
+                        }
+                        return copy
+                    }
                 }
             }
             byKey[record.dayKey] = record

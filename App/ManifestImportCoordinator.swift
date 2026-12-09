@@ -121,9 +121,9 @@ final class ManifestImportCoordinator: ObservableObject {
         let records = documents
             .filter { $0.result.canImport }
             .map { DeliveryPayLog.makeRecord(from: $0) }
-            .filter { $0.deliveredStops > 0 }
+            .filter { $0.effectiveDeliveredStops > 0 }
         guard !records.isEmpty else {
-            throw CoreError("No Delivered stops were found in this manifest.")
+            throw CoreError("No countable stops were found in this manifest.")
         }
         if let shared = request?.shared {
             guard try store.logSharedManifestToPayTracker(shared, records: records) else {

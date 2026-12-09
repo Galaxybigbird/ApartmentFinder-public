@@ -33,6 +33,24 @@ struct ManifestImportView: View {
         markDeliveredCompleted = summary.hasDeliveredStops
     }
 
+    private static let inferredDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "EEE, MMM d, yyyy"
+        return f
+    }()
+
+    private static let shortDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MMM d"
+        return f
+    }()
+
+    private func formattedInferredDate(for filename: String) -> (long: String, short: String) {
+        let key = DeliveryPayLog.inferDayKey(from: filename)
+        guard let date = DeliveryPayLog.date(fromDayKey: key) else { return (key, key) }
+        return (Self.inferredDateFormatter.string(from: date), Self.shortDateFormatter.string(from: date))
+    }
+
     private func stopCountText(_ stops: Int, packages: Int) -> String {
         let stopLabel = stops == 1 ? "1 stop" : "\(stops) stops"
         guard packages != stops else { return stopLabel }
@@ -87,10 +105,19 @@ struct ManifestImportView: View {
                             let filtered = selection.filtered(by: activeKeys)
                             let activeStops = filtered.document.result.stops
                             let report = filtered.report
+                            let dateLabels = formattedInferredDate(for: selection.name)
+                            let previewPayRecord = DeliveryPayLog.makeRecord(from: selection)
+                            let multiPkgCount = previewPayRecord.multiPackageStops?.count ?? 0
 
                             Section {
-                                Text(selection.name).font(.subheadline)
-                                Text(sharing ? "Save this day, then open ApartmentFinder to filter statuses and start your mini-routes." :
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(selection.name).font(.subheadline)
+                                    Text("Route date: \(dateLabels.long)")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.teal)
+                                        .accessibilityIdentifier("manifest.inferred-date")
+                                }
+                                Text(sharing ? "Save this day, then open ApartmentFinder to filter statuses, log to Stops & Pay, or start mini-routes." :
                                         "This clears the previous manifest and its delivery progress. Your saved door pins stay.")
                                 if summary.hasDeliveredStops {
                                     HStack(spacing: 10) {
@@ -115,6 +142,27 @@ struct ManifestImportView: View {
                                         }
                                     }
                                     .padding(.vertical, 2)
+                                } else if summary.hasLoadedStops, let rate = payRatePerStop, rate > 0 {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "shippingbox.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(.teal)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("\(summary.loadedUniqueStops) loaded \(summary.loadedUniqueStops == 1 ? "stop" : "stops")")
+                                                .font(.headline)
+                                                .foregroundStyle(.teal)
+                                            let pay = Double(summary.loadedUniqueStops) * rate
+                                            Text(String(format: "$%.2f at $%.2f/stop", pay, rate) + (summary.loadedPackages != summary.loadedUniqueStops ? " · \(summary.loadedPackages) pkgs" : ""))
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .padding(.vertical, 2)
+                                }
+                                if multiPkgCount > 0 {
+                                    Text("\(multiPkgCount) same-address multi-package \(multiPkgCount == 1 ? "stop" : "stops") (different units already count separately; tap +1 for 2-recipient houses in Stops & Pay).")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
                                 }
                                 if !sharing {
                                     let plan = directoryIndex.map {
@@ -206,8 +254,8 @@ struct ManifestImportView: View {
                                     Text(sharing ? "Manifest status breakdown" : "Filter by Last Event status")
                                 } footer: {
                                     Text(sharing
-                                         ? "Counts group duplicate stop numbers so multi-package stops count once."
-                                         : "Uncheck statuses that were not loaded onto your van. Multi-package stops with the same stop number count as 1 stop.")
+                                         ? "Different apartment units sharing a stop number count separately. Multiple packages to the exact same address & unit group as 1 stop."
+                                         : "Uncheck statuses that were not loaded onto your van. Different apartment units sharing a stop number count as separate stops.")
                                 }
                             }
 
@@ -218,7 +266,8 @@ struct ManifestImportView: View {
                             }
                             ForEach(selection.result.errors, id: \.self) { Text($0).foregroundStyle(.orange) }
                             Section {
-                                if !sharing, let logToPayTracker, summary.hasDeliveredStops {
+                                if !sharing, let logToPayTracker, previewPayRecord.effectiveDeliveredStops > 0 && (summary.hasDeliveredStops || summary.hasLoadedStops) {
+                                    let kindWord = summary.hasDeliveredStops ? "Delivered" : "Loaded"
                                     Button {
                                         saving = true
                                         do {
@@ -226,24 +275,26 @@ struct ManifestImportView: View {
                                         } catch { self.error = error.localizedDescription }
                                         saving = false
                                     } label: {
-                                        Label("Log \(summary.deliveredUniqueStops) Delivered Stops to Pay Tracker", systemImage: "dollarsign.circle.fill")
+                                        Label("Log \(previewPayRecord.effectiveDeliveredStops) \(kindWord) Stops to Pay Tracker (\(dateLabels.short))", systemImage: "dollarsign.circle.fill")
                                             .foregroundStyle(.green)
                                     }
                                     .disabled(saving)
                                     .accessibilityIdentifier("manifest.log-pay")
 
-                                    let deliveredDocs = documents.filter {
-                                        $0.result.canImport && ManifestEventSummary.summarize($0.result.stops).hasDeliveredStops
+                                    let loggableDocs = documents.filter { doc in
+                                        guard doc.result.canImport else { return false }
+                                        let s = ManifestEventSummary.summarize(doc.result.stops)
+                                        return s.hasDeliveredStops || s.hasLoadedStops
                                     }
-                                    if deliveredDocs.count > 1 {
+                                    if loggableDocs.count > 1 {
                                         Button {
                                             saving = true
                                             do {
-                                                try logToPayTracker(deliveredDocs)
+                                                try logToPayTracker(loggableDocs)
                                             } catch { self.error = error.localizedDescription }
                                             saving = false
                                         } label: {
-                                            Label("Log All \(deliveredDocs.count) Delivered Days to Pay Tracker", systemImage: "calendar.badge.plus")
+                                            Label("Log All \(loggableDocs.count) Days to Pay Tracker", systemImage: "calendar.badge.plus")
                                                 .foregroundStyle(.teal)
                                         }
                                         .disabled(saving)

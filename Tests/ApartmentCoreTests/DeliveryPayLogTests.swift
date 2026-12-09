@@ -162,4 +162,52 @@ final class DeliveryPayLogTests: XCTestCase {
         XCTAssertEqual(backup.deliveryLog.count, 1)
         XCTAssertEqual(backup.paySettings.ratePerStop, 1.75)
     }
+
+    func testNextDayLoadedManifestCountsDistinctUnitsAndSupportsExtraRecipients() throws {
+        let cal = fixedCalendar
+        let nextDayMorning = DeliveryPayLog.date(fromDayKey: "2026-12-09", calendar: cal)!
+        let csv = header + """
+        p1,Loaded,08:00,private,44,100 Fictional Way Apt 4102
+        p2,Loaded,08:00,private,44,100 Fictional Way Apt 4108
+        p3,Loaded,08:01,private,12,500 Oak St
+        p4,Loaded,08:01,private,12,500 Oak St
+        p5,,,private,99,900 Unloaded Ln
+        """
+        let parsed = try RouteCSV.parse(csv)
+        let doc = ManifestDocument(name: "OnTrac OnRoute_347367_manifest_2026-12-08.csv", result: parsed)
+        var record = DeliveryPayLog.makeRecord(from: doc, fallbackDate: nextDayMorning, calendar: cal)
+
+        // Infers yesterday's date from filename even when imported the next morning.
+        XCTAssertEqual(record.dayKey, "2026-12-08")
+        XCTAssertEqual(record.countSource, .loaded)
+        // 44/4102 + 44/4108 + 12/500 Oak St = 3 loaded stops (99 unloaded excluded!).
+        XCTAssertEqual(record.deliveredStops, 3)
+        XCTAssertEqual(record.deliveredPackages, 4)
+        XCTAssertEqual(record.notLoadedStops, 1)
+
+        // Only 500 Oak St (2 pkgs at exact same address/unit) appears in multiPackageStops.
+        let multi = try XCTUnwrap(record.multiPackageStops)
+        XCTAssertEqual(multi.count, 1)
+        XCTAssertEqual(multi[0].stopLabel, "12")
+        XCTAssertEqual(multi[0].packageCount, 2)
+        XCTAssertEqual(multi[0].maxExtraRecipients, 1)
+
+        // Driver marks 2 different recipients at 500 Oak St (+1 stop -> 4 total paid stops).
+        record.multiPackageStops?[0].extraRecipients = 1
+        XCTAssertEqual(record.extraRecipientStops, 1)
+        XCTAssertEqual(record.effectiveDeliveredStops, 4)
+        XCTAssertEqual(record.earnings(defaultRate: 1.50), 6.00, accuracy: 0.001)
+
+        // Re-importing the same day preserves the driver's +1 recipient selection!
+        let freshAgain = DeliveryPayLog.makeRecord(from: doc, fallbackDate: nextDayMorning, calendar: cal)
+        let upserted = DeliveryPayLog.upserting([freshAgain], into: [record])
+        XCTAssertEqual(upserted.count, 1)
+        XCTAssertEqual(upserted[0].extraRecipientStops, 1)
+        XCTAssertEqual(upserted[0].effectiveDeliveredStops, 4)
+
+        // Persists cleanly through PersonalBackup JSON round-trip.
+        let backup = PersonalBackup(deliveryLog: upserted)
+        let reloaded = try PersonalBackup.read(backup.data())
+        XCTAssertEqual(reloaded.deliveryLog, upserted)
+    }
 }

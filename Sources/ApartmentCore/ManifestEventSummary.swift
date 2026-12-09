@@ -191,6 +191,28 @@ public struct ManifestImportReport: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// A single address/unit stop that received 2+ packages in the manifest CSV.
+/// Because OnTrac CSV exports omit recipient names, drivers can mark extra recipients (+1 stop) here.
+public struct ManifestMultiPackageStop: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let stopLabel: String
+    public let address: String
+    public let unit: String
+    public let packageCount: Int
+    public var extraRecipients: Int
+
+    public var maxExtraRecipients: Int { max(0, packageCount - 1) }
+
+    public init(id: String, stopLabel: String, address: String, unit: String, packageCount: Int, extraRecipients: Int = 0) {
+        self.id = id
+        self.stopLabel = stopLabel
+        self.address = address
+        self.unit = unit
+        self.packageCount = max(2, packageCount)
+        self.extraRecipients = min(max(0, extraRecipients), max(0, packageCount - 1))
+    }
+}
+
 /// Full manifest stop-count and `Last Event` breakdown used by Preview & Route Summary.
 public struct ManifestEventSummary: Equatable, Sendable {
     public static let blankEventLabel = "No status (unscanned)"
@@ -216,17 +238,61 @@ public struct ManifestEventSummary: Equatable, Sendable {
     public var hasLoadedStops: Bool { loadedPackages > 0 }
     public var hasNotLoadedStops: Bool { notLoadedPackages > 0 }
 
-    /// Stable stop identity matching the manifest's `Seq No` when available, so
-    /// multiple packages at the same stop count as 1 unique stop.
+    /// Stable delivery-door stop identity: combines `Seq No` with normalized street + unit so
+    /// different apartment units sharing one `Seq No` count as distinct stops, while multiple
+    /// packages to the exact same door (`Seq No` + address + unit) group as 1 multi-package stop.
     public static func stopKey(for stop: DeliveryStop) -> String {
         if let label = stop.sourceStopLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
-            return "seq:" + label.lowercased()
+            let addr = LocalSearch.addressKey(stop.address)
+            let unit = LocalSearch.normalized(stop.unit)
+            return "seq:\(label.lowercased())|addr:\(addr)|unit:\(unit)"
         }
         return "row:\(stop.sequence)"
     }
 
     public static func uniqueStopCount(in stops: [DeliveryStop]) -> Int {
         Set(stops.map(stopKey)).count
+    }
+
+    /// Returns every `(Seq No, address, unit)` stop that has 2+ packages among stops whose
+    /// `Last Event` matches `matchingKinds` (or all stops when `matchingKinds == nil`).
+    public static func multiPackageStops(
+        in stops: [DeliveryStop],
+        matchingKinds: Set<ManifestEventKind>? = nil
+    ) -> [ManifestMultiPackageStop] {
+        struct Bucket {
+            var first: DeliveryStop
+            var count: Int
+        }
+        var buckets: [String: Bucket] = [:]
+        for stop in stops {
+            if let matchingKinds, !matchingKinds.contains(ManifestEventKind.classify(stop.lastEvent)) {
+                continue
+            }
+            let key = stopKey(for: stop)
+            if var existing = buckets[key] {
+                existing.count += 1
+                buckets[key] = existing
+            } else {
+                buckets[key] = Bucket(first: stop, count: 1)
+            }
+        }
+        return buckets.compactMap { key, bucket in
+            guard bucket.count >= 2 else { return nil }
+            return ManifestMultiPackageStop(
+                id: key,
+                stopLabel: bucket.first.sequenceLabel,
+                address: bucket.first.address,
+                unit: bucket.first.unit,
+                packageCount: bucket.count
+            )
+        }.sorted { lhs, rhs in
+            let lSeq = Int(lhs.stopLabel.split(separator: ".").first ?? "") ?? Int.max
+            let rSeq = Int(rhs.stopLabel.split(separator: ".").first ?? "") ?? Int.max
+            if lSeq != rSeq { return lSeq < rSeq }
+            if lhs.address != rhs.address { return lhs.address < rhs.address }
+            return lhs.unit < rhs.unit
+        }
     }
 
     public static func eventKey(for rawEvent: String?) -> String {

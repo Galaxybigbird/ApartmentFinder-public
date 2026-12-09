@@ -59,20 +59,24 @@ final class ManifestEventSummaryTests: XCTestCase {
     }
 
     func testPartialStopExclusionPreservesStopAndPackageAccounting() throws {
-        // Stop 44 has 2 packages: 1 loaded on van, 1 left at warehouse.
+        // Stop 44 Apt 4102 has 2 packages (1 loaded, 1 warehouse -> same door).
+        // Stop 44 Apt 4108 shares Seq No 44 at a DIFFERENT unit -> counts as its own distinct stop!
         let csv = header + """
         pkg1,Loaded,08:00,private,44,100 Fictional Way Apt 4102
-        pkg2,Warehouse,05:00,private,44,100 Fictional Way Apt 4108
-        pkg3,Warehouse,05:00,private,45,200 Fictional Way
+        pkg2,Warehouse,05:00,private,44,100 Fictional Way Apt 4102
+        pkg3,Loaded,08:01,private,44,100 Fictional Way Apt 4108
+        pkg4,Warehouse,05:00,private,45,200 Fictional Way
         """
         let parsed = try RouteCSV.parse(csv)
         let summary = ManifestEventSummary.summarize(parsed.stops)
+        XCTAssertEqual(summary.totalUniqueStops, 3) // 44/4102, 44/4108, 45/200
+        XCTAssertEqual(summary.loadedUniqueStops, 2) // 44/4102 + 44/4108
         let doc = ManifestDocument(name: "partial.csv", result: parsed)
         let filtered = doc.filtered(by: summary.defaultSelectedKeys)
-        XCTAssertEqual(filtered.report.totalManifestStops, 2)
-        XCTAssertEqual(filtered.report.importedStops, 1)
-        XCTAssertEqual(filtered.report.excludedStops, 1) // Stop 45 only; Stop 44 is still on route
-        XCTAssertEqual(filtered.report.importedPackages, 1)
+        XCTAssertEqual(filtered.report.totalManifestStops, 3)
+        XCTAssertEqual(filtered.report.importedStops, 2)
+        XCTAssertEqual(filtered.report.excludedStops, 1) // Stop 45 only; 44/4102 is still on route
+        XCTAssertEqual(filtered.report.importedPackages, 2)
         XCTAssertEqual(filtered.report.excludedPackages, 2)
     }
 
