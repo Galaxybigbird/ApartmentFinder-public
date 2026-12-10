@@ -393,7 +393,7 @@ public struct ShiftTrackingSession: Codable, Equatable, Sendable {
 
             let allNotLoaded = group.allSatisfy { ManifestEventKind.classify($0.lastEvent) == .notLoaded && !($0.lastEvent?.isEmpty ?? true) }
             let anyDeliveredEvent = group.contains { ManifestEventKind.classify($0.lastEvent) == .delivered }
-            let anyCompleted = group.contains(\.completed)
+            let anyCompleted = group.contains(where: \.completed)
 
             var verification: StopVerificationSource
             var verifiedAt = prior?.verifiedAt
