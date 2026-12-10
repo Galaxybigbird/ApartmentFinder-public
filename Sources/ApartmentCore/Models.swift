@@ -213,10 +213,39 @@ public struct DeliveryStop: Codable, Identifiable, Hashable, Sendable {
     public var completed: Bool
     /// Optional delivery status label from the manifest CSV's `Last Event` column.
     public var lastEvent: String?
-    public init(id: String = UUID().uuidString, sequence: Int, address: String, unit: String = "", notes: String = "", completed: Bool = false, sourceStopLabel: String? = nil, lastEvent: String? = nil) {
+    /// Optional recipient/contact name when present in the manifest CSV or address block.
+    public var recipientName: String?
+    /// Optional package barcode / tracking code from the manifest CSV (kept strictly local on-device).
+    public var packageCode: String?
+    /// Optional timestamp text from the manifest CSV's `Last Event Time` column.
+    public var lastEventTime: String?
+    /// Optional original unnormalized address text from the manifest CSV.
+    public var rawAddress: String?
+    /// Optional numeric GPS coordinate parsed from the manifest CSV's `Last GPS Location` column.
+    public var manifestCoordinate: Coordinate?
+    public init(
+        id: String = UUID().uuidString,
+        sequence: Int,
+        address: String,
+        unit: String = "",
+        notes: String = "",
+        completed: Bool = false,
+        sourceStopLabel: String? = nil,
+        lastEvent: String? = nil,
+        recipientName: String? = nil,
+        packageCode: String? = nil,
+        lastEventTime: String? = nil,
+        rawAddress: String? = nil,
+        manifestCoordinate: Coordinate? = nil
+    ) {
         self.id = id; self.sequence = sequence; self.address = address; self.unit = unit; self.notes = notes; self.completed = completed
         self.sourceStopLabel = sourceStopLabel
         self.lastEvent = lastEvent
+        self.recipientName = recipientName
+        self.packageCode = packageCode
+        self.lastEventTime = lastEventTime
+        self.rawAddress = rawAddress
+        self.manifestCoordinate = manifestCoordinate
     }
 }
 public struct CoreError: LocalizedError, Equatable {

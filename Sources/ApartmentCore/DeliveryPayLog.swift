@@ -20,6 +20,7 @@ public struct DeliveryPaySettings: Codable, Equatable, Hashable, Sendable {
 /// One day's logged delivered stop and pay record derived from an exported manifest (or manual entry).
 public struct DeliveryDayRecord: Codable, Identifiable, Equatable, Hashable, Sendable {
     public enum CountSource: String, Codable, Equatable, Hashable, Sendable {
+        case gpsVerified
         case delivered
         case loaded
         case allStops
@@ -27,6 +28,7 @@ public struct DeliveryDayRecord: Codable, Identifiable, Equatable, Hashable, Sen
 
         public var badgeLabel: String {
             switch self {
+            case .gpsVerified: return "GPS Verified"
             case .delivered: return "Delivered"
             case .loaded: return "From Loaded"
             case .allStops: return "All stops"
@@ -60,6 +62,8 @@ public struct DeliveryDayRecord: Codable, Identifiable, Equatable, Hashable, Sen
     public var countSource: CountSource?
     /// Same-address/unit stops with 2+ packages so the driver can add +1 for separate recipients.
     public var multiPackageStops: [ManifestMultiPackageStop]?
+    /// Non-apartment multi-package house reviews with full package metadata (recipient names, barcodes, timestamps).
+    public var multiPackageReviews: [MultiPackageReviewItem]?
 
     public init(
         dayKey: String,
@@ -77,7 +81,8 @@ public struct DeliveryDayRecord: Codable, Identifiable, Equatable, Hashable, Sen
         notes: String = "",
         statuses: [ManifestImportReport.StatusEntry] = [],
         countSource: CountSource? = nil,
-        multiPackageStops: [ManifestMultiPackageStop]? = nil
+        multiPackageStops: [ManifestMultiPackageStop]? = nil,
+        multiPackageReviews: [MultiPackageReviewItem]? = nil
     ) {
         self.dayKey = dayKey
         self.manifestName = manifestName
@@ -99,10 +104,15 @@ public struct DeliveryDayRecord: Codable, Identifiable, Equatable, Hashable, Sen
         self.statuses = statuses
         self.countSource = countSource
         self.multiPackageStops = multiPackageStops
+        self.multiPackageReviews = multiPackageReviews
     }
 
     public var extraRecipientStops: Int {
         (multiPackageStops ?? []).reduce(0) { $0 + max(0, $1.extraRecipients) }
+    }
+
+    public var pendingMultiPackageReviewCount: Int {
+        (multiPackageReviews ?? []).filter { $0.resolution == .pendingReview }.count
     }
 
     public var effectiveDeliveredStops: Int {
@@ -126,7 +136,26 @@ public struct DeliveryDayRecord: Codable, Identifiable, Equatable, Hashable, Sen
         notLoadedStops >= 0 && exceptionStops >= 0 && remainingLoadedStops >= 0 &&
         (manualStopOverride == nil || manualStopOverride! >= 0) &&
         (ratePerStopOverride == nil || (ratePerStopOverride!.isFinite && ratePerStopOverride! >= 0)) &&
-        (multiPackageStops ?? []).allSatisfy { $0.packageCount >= 2 && $0.extraRecipients >= 0 && $0.extraRecipients <= $0.maxExtraRecipients }
+        (multiPackageStops ?? []).allSatisfy { $0.packageCount >= 2 && $0.extraRecipients >= 0 && $0.extraRecipients <= $0.maxExtraRecipients } &&
+        (multiPackageReviews ?? []).allSatisfy(\.isValid)
+    }
+
+    /// Updates a non-apartment multi-package review item and adjusts `deliveredStops` by the exact delta.
+    public mutating func resolveMultiPackageReview(id: String, resolution: MultiPackageResolution, paidStopCount: Int? = nil) {
+        guard var list = multiPackageReviews, let idx = list.firstIndex(where: { $0.id == id }) else { return }
+        let oldPaid = list[idx].paidStopCount
+        let maxPkgs = list[idx].packageCount
+        list[idx].resolution = resolution
+        switch resolution {
+        case .singlePaidStop: list[idx].paidStopCount = 1
+        case .multiPaidStops: list[idx].paidStopCount = min(max(2, paidStopCount ?? max(2, oldPaid)), maxPkgs)
+        case .unpaid: list[idx].paidStopCount = 0
+        case .pendingReview:
+            if let paidStopCount { list[idx].paidStopCount = min(max(0, paidStopCount), maxPkgs) }
+        }
+        let delta = list[idx].paidStopCount - oldPaid
+        deliveredStops = max(0, deliveredStops + delta)
+        multiPackageReviews = list
     }
 
     /// Recomputes `deliveredStops` and `deliveredPackages` from whichever `statuses` entries
@@ -275,6 +304,7 @@ public enum DeliveryPayLog {
     /// excluding `Not loaded` / unscanned rows. Also captures multi-package same-address stops.
     public static func makeRecord(
         from document: ManifestDocument,
+        apartmentPlan: ApartmentRoutePlan? = nil,
         dayKey overrideDayKey: String? = nil,
         fallbackDate: Date = Date(),
         calendar: Calendar = .current
@@ -282,6 +312,7 @@ public enum DeliveryPayLog {
         makeRecord(
             fromStops: document.result.stops,
             manifestName: document.name,
+            apartmentPlan: apartmentPlan,
             dayKey: overrideDayKey,
             fallbackDate: fallbackDate,
             calendar: calendar
@@ -294,6 +325,7 @@ public enum DeliveryPayLog {
         fromStops stops: [DeliveryStop],
         manifestName: String,
         importReport: ManifestImportReport? = nil,
+        apartmentPlan: ApartmentRoutePlan? = nil,
         dayKey overrideDayKey: String? = nil,
         fallbackDate: Date = Date(),
         calendar: Calendar = .current
@@ -364,11 +396,48 @@ public enum DeliveryPayLog {
 
         let multiPackage = ManifestEventSummary.multiPackageStops(in: stops, matchingKinds: countedKinds)
 
+        // Build non-apartment multi-package review items with full package metadata (names, barcodes, timestamps).
+        let apartmentStopIDs = Set((apartmentPlan?.groups ?? []).flatMap(\.stops).map(\.id))
+        var nonAptOrder: [String] = []
+        var nonAptByAddr: [String: [DeliveryStop]] = [:]
+        for stop in stops.sorted(by: { $0.sequence < $1.sequence }) {
+            guard countedKinds.contains(ManifestEventKind.classify(stop.lastEvent)) else { continue }
+            guard !apartmentStopIDs.contains(stop.id) else { continue }
+            // If no apartmentPlan was provided, exclude rows that have an explicit unit number (likely apartments).
+            if apartmentPlan == nil && !stop.unit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+            let addrKey = LocalSearch.addressKey(stop.address)
+            guard !addrKey.isEmpty else { continue }
+            if nonAptByAddr[addrKey] == nil { nonAptOrder.append(addrKey) }
+            nonAptByAddr[addrKey, default: []].append(stop)
+        }
+        let nonAptReviews: [MultiPackageReviewItem] = nonAptOrder.compactMap { addrKey in
+            guard let group = nonAptByAddr[addrKey], group.count >= 2, let first = group.first else { return nil }
+            var labels: [String] = []
+            for s in group where !labels.contains(s.sequenceLabel) { labels.append(s.sequenceLabel) }
+            return MultiPackageReviewItem(
+                id: addrKey,
+                stopLabels: labels,
+                address: first.address,
+                isApartment: false,
+                packages: group.map(PackageItemDetail.init(stop:))
+            )
+        }
+
+        // If distinct recipient names were detected on any non-apartment multi-package house,
+        // include those auto-detected extra stops cleanly (only when they shared a Seq No).
+        var adjustedCountedStops = countedStops
+        for review in nonAptReviews where review.hasDistinctRecipientNames {
+            let baseUnique = ManifestEventSummary.uniqueStopCount(in: nonAptByAddr[review.id] ?? [])
+            if review.paidStopCount > baseUnique {
+                adjustedCountedStops += (review.paidStopCount - baseUnique)
+            }
+        }
+
         return DeliveryDayRecord(
             dayKey: key,
             manifestName: URL(fileURLWithPath: manifestName).lastPathComponent,
             updatedAt: fallbackDate,
-            deliveredStops: countedStops,
+            deliveredStops: adjustedCountedStops,
             deliveredPackages: countedPackages,
             totalManifestStops: importReport?.totalManifestStops ?? summary.totalUniqueStops,
             totalManifestPackages: importReport?.totalManifestPackages ?? summary.totalPackages,
@@ -377,7 +446,8 @@ public enum DeliveryPayLog {
             remainingLoadedStops: countSource == .delivered ? summary.loadedUniqueStops : 0,
             statuses: statuses,
             countSource: countSource,
-            multiPackageStops: multiPackage.isEmpty ? nil : multiPackage
+            multiPackageStops: multiPackage.isEmpty ? nil : multiPackage,
+            multiPackageReviews: nonAptReviews.isEmpty ? nil : nonAptReviews
         )
     }
 
@@ -400,6 +470,26 @@ public enum DeliveryPayLog {
                         }
                         return copy
                     }
+                }
+                if let priorReviews = prior.multiPackageReviews, let incomingReviews = record.multiPackageReviews {
+                    let priorMap = Dictionary(priorReviews.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                    var delta = 0
+                    record.multiPackageReviews = incomingReviews.map { item in
+                        guard item.resolution == .pendingReview,
+                              let saved = priorMap[item.id],
+                              saved.resolution != .pendingReview else { return item }
+                        var updated = item
+                        updated.resolution = saved.resolution
+                        let clamped = min(max(0, saved.paidStopCount), updated.packageCount)
+                        delta += (clamped - updated.paidStopCount)
+                        updated.paidStopCount = clamped
+                        updated.gpsVerified = updated.gpsVerified || saved.gpsVerified
+                        updated.gpsVerifiedAt = updated.gpsVerifiedAt ?? saved.gpsVerifiedAt
+                        updated.gpsDistanceM = updated.gpsDistanceM ?? saved.gpsDistanceM
+                        if updated.notes.isEmpty { updated.notes = saved.notes }
+                        return updated
+                    }
+                    record.deliveredStops = max(0, record.deliveredStops + delta)
                 }
             }
             byKey[record.dayKey] = record

@@ -9,6 +9,7 @@ struct RootView: View {
     let location: LocationService
     @StateObject private var imports = ManifestImportCoordinator()
     @StateObject private var finderNavigation = LocalNavigation()
+    @StateObject private var shiftTracker = ShiftTrackingCoordinator()
     @AppStorage("offlineMap") private var offline = true
     @State private var selectedTab = RootTab.apartments
     @State private var importingPack = false
@@ -40,7 +41,7 @@ struct RootView: View {
                 ApartmentRoutesView(store: store, imports: imports, location: location, onOpenFinder: { showingFinder = true })
                     .tabItem { Label("Apartments", systemImage: "building.2") }
                     .tag(RootTab.apartments)
-                PayTrackerView(store: store, imports: imports)
+                PayTrackerView(store: store, imports: imports, shiftTracker: shiftTracker, location: location)
                     .tabItem { Label("Stops & Pay", systemImage: "dollarsign.circle.fill") }
                     .tag(RootTab.tracker)
             }
@@ -50,9 +51,18 @@ struct RootView: View {
             importSelectedPrivatePack(result, into: store, location: location)
         }
         .onOpenURL { url in imports.open(url, addresses: store.knownApartmentAddresses) }
-        .task { imports.refresh(store: store) }
+        .task {
+            shiftTracker.bind(store: store, location: location)
+            imports.refresh(store: store)
+        }
         .task(id: scenePhase) { await checkPublicCatalogWhileActive() }
         .onChange(of: scenePhase) { _, phase in if phase == .active { imports.refresh(store: store) } }
+        .onChange(of: store.personal.activeManifest?.id) { _, _ in
+            shiftTracker.syncWithActiveManifest(autoGeocode: shiftTracker.isTracking)
+        }
+        .onChange(of: store.publicCatalogDataRevision) { _, _ in
+            shiftTracker.syncWithActiveManifest(autoGeocode: false)
+        }
         .onChange(of: store.packRevision) { _, _ in finderNavigation.clearPreview(); location.endNavigation() }
         .onChange(of: imports.error) { _, message in if let message { store.errorMessage = message; imports.error = nil } }
         #if DEBUG

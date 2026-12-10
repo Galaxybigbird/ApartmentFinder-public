@@ -809,6 +809,22 @@ final class AppStore: ObservableObject {
             backup.paySettings = settings
         }
     }
+    func setActiveShiftSession(_ session: ShiftTrackingSession, persist: Bool, syncPayLog: Bool) {
+        if persist && !deliveryCompletionPending && !privatePackImportPending {
+            _ = updatePersonal { backup in
+                backup.activeShiftSession = session
+                if syncPayLog {
+                    let stats = session.accounting
+                    if stats.verifiedPaidStops > 0 || !session.nonApartmentMultiPackageReviews.isEmpty {
+                        let record = session.toDeliveryDayRecord()
+                        backup.deliveryLog = DeliveryPayLog.upserting([record], into: backup.deliveryLog, preserveManualFields: true)
+                    }
+                }
+            }
+        } else {
+            personal.activeShiftSession = session
+        }
+    }
     @discardableResult
     func logSharedManifestToPayTracker(_ incoming: SharedManifest, records: [DeliveryDayRecord]) throws -> Bool {
         try incoming.validate()
@@ -1145,6 +1161,7 @@ final class AppStore: ObservableObject {
         return updatePersonal { backup in
             backup.stops[index].completed = true
             backup.removeMiniRouteUndo(forStop: stopID)
+            _ = backup.activeShiftSession?.markPackageDelivered(stopID: stopID, delivered: true)
         }
     }
     func completeApartmentStop(_ stopID: String, groupID: String, manifestID: String?) async -> Bool {
@@ -1157,6 +1174,7 @@ final class AppStore: ObservableObject {
         var candidate = personal
         candidate.stops[index].completed = true
         candidate.removeMiniRouteUndo(forStop: stopID)
+        _ = candidate.activeShiftSession?.markPackageDelivered(stopID: stopID, delivered: true)
         return await commitCompletion(candidate)
     }
     @discardableResult
@@ -1168,7 +1186,13 @@ final class AppStore: ObservableObject {
     }
     func completeMiniRoute(_ scope: MiniRouteCompletionScope) async -> Bool {
         guard !deliveryCompletionPending, !privatePackImportPending else { return false }
-        do { return await commitCompletion(try personal.completingMiniRoute(scope, plan: apartmentPlan)) }
+        do {
+            var candidate = try personal.completingMiniRoute(scope, plan: apartmentPlan)
+            for stopID in scope.stopIDs {
+                _ = candidate.activeShiftSession?.markPackageDelivered(stopID: stopID, delivered: true)
+            }
+            return await commitCompletion(candidate)
+        }
         catch { errorMessage = error.localizedDescription; return false }
     }
     func undoMiniRoute(_ receiptID: String, groupID: String) async -> Bool {
@@ -1186,6 +1210,7 @@ final class AppStore: ObservableObject {
         var candidate = personal
         candidate.stops[index].completed = false
         candidate.removeMiniRouteUndo(forStop: stopID)
+        _ = candidate.activeShiftSession?.markPackageDelivered(stopID: stopID, delivered: false)
         return await commitCompletion(candidate)
     }
     private func commitCompletion(_ candidate: PersonalBackup) async -> Bool {

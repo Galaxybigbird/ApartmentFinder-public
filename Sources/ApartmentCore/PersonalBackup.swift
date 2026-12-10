@@ -12,11 +12,12 @@ public struct PersonalBackup: Codable, Equatable, Sendable {
     public var miniRouteCompletions: [MiniRouteCompletionReceipt] = []
     public var deliveryLog: [DeliveryDayRecord] = []
     public var paySettings: DeliveryPaySettings = DeliveryPaySettings()
-    public init(places: [Place] = [], paths: [PathSegment] = [], stops: [DeliveryStop] = [], apartmentRules: [ApartmentAddressRule] = [], doorSelections: [StopDoorSelection] = [], stopCorrections: [ApartmentStopCorrection] = [], deliveryLog: [DeliveryDayRecord] = [], paySettings: DeliveryPaySettings = DeliveryPaySettings()) {
+    public var activeShiftSession: ShiftTrackingSession? = nil
+    public init(places: [Place] = [], paths: [PathSegment] = [], stops: [DeliveryStop] = [], apartmentRules: [ApartmentAddressRule] = [], doorSelections: [StopDoorSelection] = [], stopCorrections: [ApartmentStopCorrection] = [], deliveryLog: [DeliveryDayRecord] = [], paySettings: DeliveryPaySettings = DeliveryPaySettings(), activeShiftSession: ShiftTrackingSession? = nil) {
         self.places = places; self.paths = paths; self.stops = stops; self.apartmentRules = apartmentRules; self.doorSelections = doorSelections; self.stopCorrections = stopCorrections
-        self.deliveryLog = deliveryLog; self.paySettings = paySettings
+        self.deliveryLog = deliveryLog; self.paySettings = paySettings; self.activeShiftSession = activeShiftSession
     }
-    private enum CodingKeys: String, CodingKey { case schemaVersion, createdAt, places, paths, stops, apartmentRules, doorSelections, stopCorrections, activeManifest, miniRouteCompletions, deliveryLog, paySettings }
+    private enum CodingKeys: String, CodingKey { case schemaVersion, createdAt, places, paths, stops, apartmentRules, doorSelections, stopCorrections, activeManifest, miniRouteCompletions, deliveryLog, paySettings, activeShiftSession }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
@@ -31,6 +32,7 @@ public struct PersonalBackup: Codable, Equatable, Sendable {
         miniRouteCompletions = try values.decodeIfPresent([MiniRouteCompletionReceipt].self, forKey: .miniRouteCompletions) ?? []
         deliveryLog = try values.decodeIfPresent([DeliveryDayRecord].self, forKey: .deliveryLog) ?? []
         paySettings = try values.decodeIfPresent(DeliveryPaySettings.self, forKey: .paySettings) ?? DeliveryPaySettings()
+        activeShiftSession = try values.decodeIfPresent(ShiftTrackingSession.self, forKey: .activeShiftSession)
     }
     public func data() throws -> Data { try JSONEncoder().encode(self) }
     public static func read(_ data: Data) throws -> PersonalBackup {
@@ -64,7 +66,8 @@ public struct PersonalBackup: Codable, Equatable, Sendable {
               }) else { throw CoreError("Backup contains invalid mini-route completion history.") }
         guard backup.paySettings.isValid,
               Set(backup.deliveryLog.map(\.dayKey)).count == backup.deliveryLog.count,
-              backup.deliveryLog.allSatisfy(\.isValid) else { throw CoreError("Backup contains invalid delivery pay history.") }
+              backup.deliveryLog.allSatisfy(\.isValid),
+              backup.activeShiftSession?.isValid ?? true else { throw CoreError("Backup contains invalid delivery pay history.") }
         return backup
     }
 }

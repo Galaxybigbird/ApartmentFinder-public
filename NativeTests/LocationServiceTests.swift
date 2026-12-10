@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 import CoreLocation
 import ApartmentCore
 @testable import ApartmentFinder
@@ -218,6 +219,38 @@ final class LocationServiceTests: XCTestCase {
         service.setMapVisible(owner, visible: false, foreground: true)
         XCTAssertEqual(manager.stops, 1)
         XCTAssertNil(service.fix)
+    }
+
+    func testShiftTrackingRunsBackgroundGPSIndependentlyOfMapsAndNavigation() {
+        let manager = TestLocationManager()
+        manager.authorizationStatus = .authorizedWhenInUse
+        let service = LocationService(manager: manager)
+        var receivedSamples: [ShiftLocationSample] = []
+        let cancellable = service.shiftSampleUpdates.sink { receivedSamples.append($0) }
+        defer { cancellable.cancel() }
+
+        service.setShiftTracking(true)
+        XCTAssertTrue(service.isShiftTracking)
+        XCTAssertTrue(service.isTrackingRequested)
+        XCTAssertTrue(manager.allowsBackgroundLocationUpdates)
+        XCTAssertTrue(manager.showsBackgroundLocationIndicator)
+        XCTAssertEqual(manager.alwaysRequests, 1)
+
+        // Ending explicit navigation or hiding maps must NEVER kill active shift GPS tracking.
+        service.start(navigation: true)
+        service.stop()
+        XCTAssertTrue(service.isShiftTracking)
+        XCTAssertTrue(manager.allowsBackgroundLocationUpdates)
+        XCTAssertEqual(manager.stops, 0)
+
+        manager.send(latitude: 36.071)
+        XCTAssertEqual(receivedSamples.count, 1)
+        XCTAssertEqual(receivedSamples[0].coordinate.latitude, 36.071)
+
+        service.setShiftTracking(false)
+        XCTAssertFalse(service.isShiftTracking)
+        XCTAssertFalse(manager.allowsBackgroundLocationUpdates)
+        XCTAssertEqual(manager.stops, 1)
     }
 }
 

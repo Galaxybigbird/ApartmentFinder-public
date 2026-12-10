@@ -120,7 +120,14 @@ final class ManifestImportCoordinator: ObservableObject {
     func logToPayTracker(_ documents: [ManifestDocument], store: AppStore) throws {
         let records = documents
             .filter { $0.result.canImport }
-            .map { DeliveryPayLog.makeRecord(from: $0) }
+            .map { doc -> DeliveryDayRecord in
+                let plan = ApartmentRoutePlan.make(
+                    stops: doc.result.stops,
+                    directory: store.directoryIndex,
+                    rules: store.personal.apartmentRules
+                )
+                return DeliveryPayLog.makeRecord(from: doc, apartmentPlan: plan)
+            }
             .filter { $0.effectiveDeliveredStops > 0 }
         guard !records.isEmpty else {
             throw CoreError("No countable stops were found in this manifest.")

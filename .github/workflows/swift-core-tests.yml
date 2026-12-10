@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Run public ApartmentCore Swift unit tests
-        run: swift test --disable-automatic-resolution --skip-update --filter "PublicCatalogUpdateTests|ManifestTests|ManifestEventSummaryTests|DeliveryPayLogTests|ManifestSequenceTests|Stop44ImportTests|EntranceSideEstimateTests|ApartmentRouteTests|AddressLookupTests|PersonalCommunityDirectoryTests|PublicCatalogSupplementTests"
+        run: swift test --disable-automatic-resolution --skip-update --filter "PublicCatalogUpdateTests|ManifestTests|ManifestEventSummaryTests|DeliveryPayLogTests|ShiftStopVerifierTests|ManifestSequenceTests|Stop44ImportTests|EntranceSideEstimateTests|ApartmentRouteTests|AddressLookupTests|PersonalCommunityDirectoryTests|PublicCatalogSupplementTests"
 
       - name: Build iOS app + Share Extension and run ManifestReplacementTests
         if: ${{ inputs.run_ios_manifest_tests }}
@@ -57,6 +57,7 @@ jobs:
             -destination "id=$UDID" \
             -disableAutomaticPackageResolution \
             -onlyUsePackageVersionsFromResolvedFile \
+            -only-testing:ApartmentFinderTests/LocationServiceTests \
             -only-testing:ApartmentFinderTests/ManifestReplacementTests/testDirectImportReplacesOldCompletedRouteAndKeepsPersonalMapWorkAcrossReopen \
             -only-testing:ApartmentFinderTests/ManifestReplacementTests/testSharedManifestCommitAppliesLastEventFilterAndPersistsImportReport \
             -only-testing:ApartmentFinderTests/ManifestReplacementTests/testSharedManifestLogToPayTrackerKeepsActiveRouteAndPersistsAcrossReopen \

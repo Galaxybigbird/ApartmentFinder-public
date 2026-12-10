@@ -1,5 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import CoreLocation
+import UIKit
 import ApartmentCore
 
 private struct PayManifestDayDraft: Identifiable {
@@ -12,6 +14,8 @@ private struct PayManifestDayDraft: Identifiable {
 struct PayTrackerView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var imports: ManifestImportCoordinator
+    @ObservedObject var shiftTracker: ShiftTrackingCoordinator
+    let location: LocationService
 
     @State private var period: DeliveryPayPeriod = .thisWeek
     @State private var importingFile = false
@@ -20,6 +24,7 @@ struct PayTrackerView: View {
     @State private var importError: String?
     @State private var showingSettings = false
     @State private var showingManualAdd = false
+    @State private var showingShiftBreakdown = false
     @State private var editingRecord: DeliveryDayRecord?
 
     private struct PayManifestImportBatch: Identifiable {
@@ -59,7 +64,8 @@ struct PayTrackerView: View {
         let record = DeliveryPayLog.makeRecord(
             fromStops: store.personal.stops,
             manifestName: manifest.name,
-            importReport: manifest.importReport
+            importReport: manifest.importReport,
+            apartmentPlan: store.apartmentPlan
         )
         guard record.effectiveDeliveredStops > 0 else { return nil }
         if let existing = store.personal.deliveryLog.first(where: { $0.dayKey == record.dayKey }),
@@ -67,6 +73,207 @@ struct PayTrackerView: View {
             return nil
         }
         return record
+    }
+
+    @ViewBuilder
+    private func liveShiftSection(_ session: ShiftTrackingSession) -> some View {
+        let stats = session.accounting
+        let rate = settings.ratePerStop
+        Section {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: shiftTracker.isTracking ? "location.fill.viewfinder" : "location.viewfinder")
+                        .font(.title2)
+                        .foregroundStyle(shiftTracker.isTracking ? Color.green : Color.teal)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(shiftTracker.isTracking ? "Background Shift GPS Active" : "Background Shift GPS Off")
+                            .font(.headline)
+                            .foregroundStyle(shiftTracker.isTracking ? Color.green : Color.primary)
+                        Text(shiftTracker.isTracking
+                             ? "Auto-verifying stops as you deliver in other apps"
+                             : "Map & verify each manifest stop in the background as paid")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+
+                Button {
+                    shiftTracker.setTracking(!shiftTracker.isTracking)
+                } label: {
+                    Label(
+                        shiftTracker.isTracking ? "Stop Background Shift GPS" : "Start Background Shift GPS",
+                        systemImage: shiftTracker.isTracking ? "stop.circle.fill" : "play.circle.fill"
+                    )
+                    .font(.subheadline.weight(.bold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(shiftTracker.isTracking ? Color.red.opacity(0.18) : Color.green, in: RoundedRectangle(cornerRadius: 12))
+                    .foregroundStyle(shiftTracker.isTracking ? Color.red : Color.black)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("payTracker.shiftGpsToggle")
+
+                if shiftTracker.isTracking && location.authorizationStatus == .authorizedWhenInUse {
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle.fill").foregroundStyle(.orange)
+                        Text("Tip: Set Location to \"Always\" in iPhone Settings for uninterrupted full-shift background tracking.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Settings") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                        .font(.caption2.weight(.semibold))
+                    }
+                    .padding(8)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                } else if location.authorizationStatus == .denied || location.authorizationStatus == .restricted {
+                    Text("Location permission is off. Enable it in iPhone Settings to auto-verify stops.")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
+
+                HStack(spacing: 8) {
+                    shiftMetricPill(title: "Verified Paid", value: "\(stats.verifiedPaidStops)", subtitle: money(Double(stats.verifiedPaidStops) * rate), tint: .green)
+                    shiftMetricPill(title: "Unvisited", value: "\(stats.unverifiedStops)", subtitle: "pending", tint: .orange)
+                    shiftMetricPill(title: "Unpaid", value: "\(stats.unpaidStops)", subtitle: "excluded", tint: .red)
+                }
+
+                HStack(spacing: 8) {
+                    Text("GPS verified: \(stats.gpsVerifiedStops) · Mapped: \(stats.mappedStops)/\(stats.totalStops)")
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if shiftTracker.isGeocoding {
+                        HStack(spacing: 4) {
+                            ProgressView().controlSize(.mini)
+                            Text("\(shiftTracker.geocodeCompleted)/\(shiftTracker.geocodeTotal)")
+                                .font(.caption2)
+                                .monospacedDigit()
+                                .foregroundStyle(.teal)
+                        }
+                    } else if stats.mappedStops < stats.totalStops {
+                        Button("Map remaining") {
+                            shiftTracker.mapRemainingStopsNow()
+                        }
+                        .font(.caption2.weight(.semibold))
+                    }
+                }
+
+                if let last = shiftTracker.lastVerifiedSummary {
+                    Label(last, systemImage: "checkmark.circle.fill")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.green)
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        showingShiftBreakdown = true
+                    } label: {
+                        Label("All Stops (Paid vs. Unpaid)", systemImage: "checklist")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(Color.teal.opacity(0.16), in: RoundedRectangle(cornerRadius: 10))
+                            .foregroundStyle(.teal)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("payTracker.shiftBreakdown")
+
+                    if stats.verifiedPaidStops > 0 {
+                        Button {
+                            shiftTracker.saveSessionToPayLog()
+                        } label: {
+                            Label("Sync to Pay Log", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color.green.opacity(0.16), in: RoundedRectangle(cornerRadius: 10))
+                                .foregroundStyle(.green)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("payTracker.syncShiftLog")
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+        } header: {
+            HStack {
+                Text("Live shift verification")
+                Spacer()
+                Text(session.dayKey)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func multiPackageReviewSection(_ session: ShiftTrackingSession) -> some View {
+        let items = session.nonApartmentMultiPackageReviews
+        if !items.isEmpty {
+            let pending = items.filter { $0.resolution == .pendingReview }
+            let reviewed = items.filter { $0.resolution != .pendingReview }
+            let singleCount = reviewed.filter { $0.resolution == .singlePaidStop }.count
+            let multiCount = reviewed.filter { $0.resolution == .multiPaidStops }.count
+            let extraStops = reviewed.filter { $0.resolution == .multiPaidStops }.reduce(0) { $0 + $1.extraPaidStops }
+
+            Section {
+                if !pending.isEmpty {
+                    ForEach(pending) { item in
+                        MultiPackageReviewCard(item: item, ratePerStop: settings.ratePerStop) { resolution, count in
+                            shiftTracker.resolveMultiPackageReview(id: item.id, resolution: resolution, paidStopCount: count)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
+                        Text("All \(items.count) multi-package houses reviewed (\(singleCount) single-paid · \(multiCount) multi-paid, +\(extraStops) stops).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if !reviewed.isEmpty {
+                    DisclosureGroup("Reviewed houses (\(reviewed.count) · \(singleCount) single · \(multiCount) multi-paid)") {
+                        ForEach(reviewed) { item in
+                            MultiPackageReviewCard(item: item, ratePerStop: settings.ratePerStop) { resolution, count in
+                                shiftTracker.resolveMultiPackageReview(id: item.id, resolution: resolution, paidStopCount: count)
+                            }
+                        }
+                    }
+                    .font(.subheadline.weight(.medium))
+                }
+            } header: {
+                HStack {
+                    Text("Non-Apartment Multi-Package Review")
+                    Spacer()
+                    if !pending.isEmpty {
+                        Text("\(pending.count) to review")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.orange)
+                    }
+                }
+            } footer: {
+                Text("Only non-apartment addresses with 2+ packages appear here so you can decide what counts as 1 paid stop vs. multi-paid stops (different recipients) vs. unpaid.")
+            }
+        }
+    }
+
+    private func shiftMetricPill(title: String, value: String, subtitle: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption2).foregroundStyle(.secondary)
+            Text(value).font(.headline.weight(.bold)).monospacedDigit().foregroundStyle(tint)
+            Text(subtitle).font(.caption2).monospacedDigit().foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
     }
 
     var body: some View {
@@ -147,6 +354,11 @@ struct PayTrackerView: View {
                         }
                     }
                     .padding(.vertical, 6)
+                }
+
+                if let activeSession = store.personal.activeShiftSession {
+                    liveShiftSection(activeSession)
+                    multiPackageReviewSection(activeSession)
                 }
 
                 Section {
@@ -268,6 +480,9 @@ struct PayTrackerView: View {
                     _ = store.updatePaySettings(updated)
                 }
             }
+            .sheet(isPresented: $showingShiftBreakdown) {
+                ShiftStopsBreakdownSheet(store: store, shiftTracker: shiftTracker)
+            }
             .sheet(isPresented: $showingManualAdd) {
                 ManualDeliveryDaySheet(defaultRate: settings.ratePerStop) { record in
                     _ = store.saveDeliveryDay(record)
@@ -362,13 +577,28 @@ struct PayTrackerView: View {
                             .background(Color.teal.opacity(0.18), in: Capsule())
                             .foregroundStyle(.teal)
                     }
-                    if record.countSource == .loaded {
+                    if record.countSource == .gpsVerified {
+                        Text("GPS")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.green.opacity(0.18), in: Capsule())
+                            .foregroundStyle(.green)
+                    } else if record.countSource == .loaded {
                         Text("Loaded")
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(Color.blue.opacity(0.16), in: Capsule())
                             .foregroundStyle(.blue)
+                    }
+                    if record.pendingMultiPackageReviewCount > 0 {
+                        Text("\(record.pendingMultiPackageReviewCount) to review")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.18), in: Capsule())
+                            .foregroundStyle(.orange)
                     }
                 }
                 HStack(spacing: 6) {
@@ -433,8 +663,11 @@ struct PayTrackerView: View {
                     let msg = documents.first?.result.errors.first ?? "This file contains no valid stops."
                     throw CoreError(msg)
                 }
+                let directory = store.directoryIndex
+                let rules = store.personal.apartmentRules
                 let drafts = valid.map { doc -> PayManifestDayDraft in
-                    let record = DeliveryPayLog.makeRecord(from: doc)
+                    let plan = ApartmentRoutePlan.make(stops: doc.result.stops, directory: directory, rules: rules)
+                    let record = DeliveryPayLog.makeRecord(from: doc, apartmentPlan: plan)
                     return PayManifestDayDraft(record: record, selected: record.deliveredStops > 0)
                 }
                 // If none had a Delivered Last Event, pre-select the first file so the user can inspect its statuses.
@@ -730,7 +963,26 @@ private struct DeliveryDayDetailSheet: View {
                     }
                 }
 
-                if let multiStops = record.multiPackageStops, !multiStops.isEmpty {
+                if let reviews = record.multiPackageReviews, !reviews.isEmpty {
+                    Section {
+                        ForEach(reviews) { item in
+                            MultiPackageReviewCard(item: item, ratePerStop: current.effectiveRate(defaultRate: defaultRate)) { resolution, count in
+                                record.resolveMultiPackageReview(id: item.id, resolution: resolution, paidStopCount: count)
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text("Non-apartment multi-package review (\(reviews.count))")
+                            Spacer()
+                            if record.pendingMultiPackageReviewCount > 0 {
+                                Text("\(record.pendingMultiPackageReviewCount) pending")
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    } footer: {
+                        Text("Review non-apartment multi-package houses with all extracted CSV data (recipient names, barcodes, timestamps). Decisions update this day's paid stop count immediately.")
+                    }
+                } else if let multiStops = record.multiPackageStops, !multiStops.isEmpty {
                     Section {
                         ForEach(multiStops.indices, id: \.self) { idx in
                             let item = multiStops[idx]

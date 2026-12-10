@@ -40,19 +40,24 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     private(set) var recordingNeedsFinish = false
     private(set) var recordingInterruption: String?
     private(set) var recorded: [Coordinate] = []
+    private(set) var isShiftTracking = false
+    private(set) var authorizationStatus: CLAuthorizationStatus
     @ObservationIgnored private var tracking = LocationTrackingState()
     @ObservationIgnored private var directionTracking = NavigationDirectionState()
     @ObservationIgnored private var pathRecording = ContinuousPathRecording()
     @ObservationIgnored private var freshnessTimer: AnyCancellable?
     private let fixes = CurrentValueSubject<LocationFix?, Never>(nil)
     var fixUpdates: AnyPublisher<LocationFix?, Never> { fixes.eraseToAnyPublisher() }
+    private let shiftSamples = PassthroughSubject<ShiftLocationSample, Never>()
+    var shiftSampleUpdates: AnyPublisher<ShiftLocationSample, Never> { shiftSamples.eraseToAnyPublisher() }
     private let manager: LocationManaging
     var isTrackingRequested: Bool { requested }
-    private var requested: Bool { explicitRequest || mapOwners.values.contains(true) }
+    private var requested: Bool { explicitRequest || isShiftTracking || mapOwners.values.contains(true) }
     @ObservationIgnored private var explicitRequest = false
     @ObservationIgnored private var mapOwners: [UUID: Bool] = [:]
     @ObservationIgnored private var updating = false
     @ObservationIgnored private var authorizationRequested = false
+    @ObservationIgnored private var alwaysAuthorizationRequested = false
     @ObservationIgnored private var activeNavigation = false
     override convenience init() {
         #if DEBUG
@@ -65,6 +70,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     }
     init(manager: LocationManaging) {
         self.manager = manager
+        self.authorizationStatus = manager.authorizationStatus
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
@@ -75,6 +81,16 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     }
     func start(navigation: Bool = false) {
         explicitRequest = true; activeNavigation = navigation
+        beginIfAllowed()
+    }
+    /// User-initiated background GPS shift tracking for verifying delivered stops hands-free.
+    /// Kept independent from passive map views and mini-route navigation so closing a map never stops it.
+    func setShiftTracking(_ active: Bool) {
+        isShiftTracking = active
+        if active && manager.authorizationStatus == .authorizedWhenInUse && !alwaysAuthorizationRequested {
+            alwaysAuthorizationRequested = true
+            manager.requestAlwaysAuthorization()
+        }
         beginIfAllowed()
     }
     /// Each visible map holds its own demand so a correction sheet cannot stop its parent map.
@@ -146,6 +162,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         if status != updatedStatus { status = updatedStatus }
     }
     private func beginIfAllowed() {
+        authorizationStatus = manager.authorizationStatus
         guard requested else {
             suspendUpdates()
             status = "Location is off"
@@ -154,8 +171,13 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         switch manager.authorizationStatus {
         case .authorizedAlways, .authorizedWhenInUse:
             authorizationRequested = false
-            manager.allowsBackgroundLocationUpdates = activeNavigation
-            manager.showsBackgroundLocationIndicator = activeNavigation
+            if isShiftTracking && manager.authorizationStatus == .authorizedWhenInUse && !alwaysAuthorizationRequested {
+                alwaysAuthorizationRequested = true
+                manager.requestAlwaysAuthorization()
+            }
+            let needsBackground = activeNavigation || isShiftTracking
+            manager.allowsBackgroundLocationUpdates = needsBackground
+            manager.showsBackgroundLocationIndicator = needsBackground
             guard !updating else { return }
             updating = true
             tracking.start()
@@ -185,13 +207,21 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         guard requested, updating else { return }
         let now = Date()
         for sample in locations {
-            let value = LocationFix(coordinate: Coordinate(latitude: sample.coordinate.latitude, longitude: sample.coordinate.longitude),
-                                    accuracy: sample.horizontalAccuracy, timestamp: sample.timestamp)
+            let coord = Coordinate(latitude: sample.coordinate.latitude, longitude: sample.coordinate.longitude)
+            let value = LocationFix(coordinate: coord, accuracy: sample.horizontalAccuracy, timestamp: sample.timestamp)
             tracking.receive(value, at: now)
             pathRecording.receive(value, at: now)
             directionTracking.receiveCourse(degrees: sample.course, accuracy: sample.courseAccuracy,
                 speed: sample.speed, speedAccuracy: sample.speedAccuracy,
                 positionAccuracy: sample.horizontalAccuracy, timestamp: sample.timestamp, at: now)
+            if isShiftTracking {
+                shiftSamples.send(ShiftLocationSample(
+                    coordinate: coord,
+                    accuracy: sample.horizontalAccuracy,
+                    speed: sample.speed,
+                    timestamp: sample.timestamp
+                ))
+            }
         }
         refreshFreshness(at: now)
     }

@@ -74,7 +74,7 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSLocationWhenInUseUsageDescription: Show your position and guide you through apartment streets to a saved entrance.
-        NSLocationAlwaysAndWhenInUseUsageDescription: Keep active delivery guidance and path recording working while the screen is locked.
+        NSLocationAlwaysAndWhenInUseUsageDescription: Keep active delivery guidance, path recording, and optional background shift stop verification working while using other apps or with the screen locked.
         NSMotionUsageDescription: Improve altitude and navigation accuracy during active guidance.
         UIBackgroundModes: [location, audio]
         GoogleNavigationAPIKey: ""
