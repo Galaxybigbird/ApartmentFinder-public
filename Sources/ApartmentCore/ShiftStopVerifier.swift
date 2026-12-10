@@ -497,11 +497,12 @@ public struct ShiftTrackingSession: Codable, Equatable, Sendable {
             return []
         }
 
+        let previousSample = lastSample
         // Estimate movement speed when CoreLocation omits speed (< 0).
         let effectiveSpeed: Double
         if sample.speed >= 0 && sample.speed.isFinite {
             effectiveSpeed = sample.speed
-        } else if let prev = lastSample {
+        } else if let prev = previousSample {
             let dt = sample.timestamp.timeIntervalSince(prev.timestamp)
             if dt > 0.2 && dt <= 60 {
                 effectiveSpeed = Geometry.distance(prev.coordinate, sample.coordinate) / dt
@@ -515,7 +516,7 @@ public struct ShiftTrackingSession: Codable, Equatable, Sendable {
         lastUpdatedAt = sample.timestamp
 
         // 1. Maintain compact dwell breadcrumbs (for retroactive matching when stops finish geocoding).
-        updateDwellBreadcrumb(with: sample, speed: effectiveSpeed)
+        updateDwellBreadcrumb(with: sample, previous: previousSample, speed: effectiveSpeed)
 
         // 2. Match against all unverified stops that already have a coordinate.
         var newlyVerified: [String] = []
@@ -534,8 +535,18 @@ public struct ShiftTrackingSession: Codable, Equatable, Sendable {
 
                 // Driving past at highway/arterial speed never accumulates delivery dwell.
                 if effectiveSpeed <= thresholds.maxSlowSpeedMPS {
-                    let start = activeDwellByStopID[stops[idx].id] ?? sample.timestamp
-                    if activeDwellByStopID[stops[idx].id] == nil {
+                    let start: Date
+                    if let existingStart = activeDwellByStopID[stops[idx].id] {
+                        start = existingStart
+                    } else if let prev = previousSample,
+                              Geometry.distance(prev.coordinate, coord) <= thresholds.outerRadiusM,
+                              sample.timestamp.timeIntervalSince(prev.timestamp) >= 0,
+                              sample.timestamp.timeIntervalSince(prev.timestamp) <= 60 {
+                        // Driver arrived at `prev` (possibly while braking or with unknown speed) and stayed inside radius.
+                        start = prev.timestamp
+                        activeDwellByStopID[stops[idx].id] = start
+                    } else {
+                        start = sample.timestamp
                         activeDwellByStopID[stops[idx].id] = start
                     }
                     let dwell = max(stops[idx].dwellSeconds, sample.timestamp.timeIntervalSince(start))
@@ -843,7 +854,7 @@ public struct ShiftTrackingSession: Codable, Equatable, Sendable {
         }
     }
 
-    private mutating func updateDwellBreadcrumb(with sample: ShiftLocationSample, speed: Double) {
+    private mutating func updateDwellBreadcrumb(with sample: ShiftLocationSample, previous: ShiftLocationSample?, speed: Double) {
         if speed <= 4.5 {
             if var open = openBreadcrumb {
                 let dist = Geometry.distance(open.coordinate, sample.coordinate)
@@ -862,14 +873,28 @@ public struct ShiftTrackingSession: Codable, Equatable, Sendable {
                     commitOpenBreadcrumbIfSignificant()
                 }
             }
-            openBreadcrumb = ShiftDwellBreadcrumb(
-                coordinate: sample.coordinate,
-                startedAt: sample.timestamp,
-                lastSeenAt: sample.timestamp,
-                dwellSeconds: 0,
-                minSpeedMPS: speed,
-                bestAccuracyM: sample.accuracy
-            )
+            if let prev = previous,
+               Geometry.distance(prev.coordinate, sample.coordinate) <= 35,
+               sample.timestamp.timeIntervalSince(prev.timestamp) >= 0,
+               sample.timestamp.timeIntervalSince(prev.timestamp) <= 60 {
+                openBreadcrumb = ShiftDwellBreadcrumb(
+                    coordinate: sample.accuracy <= prev.accuracy ? sample.coordinate : prev.coordinate,
+                    startedAt: prev.timestamp,
+                    lastSeenAt: sample.timestamp,
+                    dwellSeconds: sample.timestamp.timeIntervalSince(prev.timestamp),
+                    minSpeedMPS: speed,
+                    bestAccuracyM: min(sample.accuracy, prev.accuracy)
+                )
+            } else {
+                openBreadcrumb = ShiftDwellBreadcrumb(
+                    coordinate: sample.coordinate,
+                    startedAt: sample.timestamp,
+                    lastSeenAt: sample.timestamp,
+                    dwellSeconds: 0,
+                    minSpeedMPS: speed,
+                    bestAccuracyM: sample.accuracy
+                )
+            }
         } else {
             commitOpenBreadcrumbIfSignificant()
         }
