@@ -745,7 +745,7 @@ final class AppStore: ObservableObject {
         """
         do {
             let parsed = try RouteCSV.parse(csv, knownAddresses: knownApartmentAddresses)
-            try importManifest(ManifestDocument(name: Self.sampleManifestName, result: parsed))
+            try importManifest(ManifestDocument(name: Self.sampleManifestName, result: parsed), autoLogToPayTracker: false)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -762,21 +762,49 @@ final class AppStore: ObservableObject {
         }
     }
     func hasImportedManifest(_ id: String) throws -> Bool { try document("manifest-" + id) != nil }
-    func importManifest(_ document: ManifestDocument, preserveDeliveredCompletion: Bool = false, report: ManifestImportReport? = nil, payRecord: DeliveryDayRecord? = nil) throws {
+    private func makeAutoPayRecord(for document: ManifestDocument, report: ManifestImportReport?, in candidate: PersonalBackup) -> DeliveryDayRecord? {
+        guard document.name != Self.sampleManifestName, !candidate.stops.isEmpty else { return nil }
+        let personalCommunityIDs = Set(candidate.places.map(\.communityID))
+            .union(candidate.paths.map(\.communityID))
+            .union(candidate.miniRouteCompletions.map(\.groupID))
+            .union(apartmentPlan.groups.filter { $0.id.hasPrefix("personal-apartment-") }.map(\.id))
+        let rules = PersonalCommunityDirectory.preservingRules(
+            places: candidate.places,
+            rules: candidate.apartmentRules,
+            communities: cachedDirectoryIndex.communities
+        )
+        let plan = ApartmentRoutePlan.make(
+            stops: candidate.stops,
+            directory: cachedDirectoryIndex,
+            rules: rules,
+            corrections: candidate.stopCorrections,
+            personalCommunityIDs: personalCommunityIDs
+        )
+        let record = DeliveryPayLog.makeRecord(
+            fromStops: candidate.stops,
+            manifestName: document.name,
+            importReport: report,
+            apartmentPlan: plan
+        )
+        return record.effectiveDeliveredStops > 0 ? record : nil
+    }
+    func importManifest(_ document: ManifestDocument, preserveDeliveredCompletion: Bool = false, report: ManifestImportReport? = nil, payRecord: DeliveryDayRecord? = nil, autoLogToPayTracker: Bool = true) throws {
         var candidate = try personal.replacingManifest(document, preserveDeliveredCompletion: preserveDeliveredCompletion, report: report)
-        if let payRecord, payRecord.effectiveDeliveredStops > 0 {
-            candidate.deliveryLog = DeliveryPayLog.upserting([payRecord], into: candidate.deliveryLog)
+        let resolvedPayRecord = payRecord ?? (autoLogToPayTracker ? makeAutoPayRecord(for: document, report: report, in: candidate) : nil)
+        if let resolvedPayRecord, resolvedPayRecord.effectiveDeliveredStops > 0 {
+            candidate.deliveryLog = DeliveryPayLog.upserting([resolvedPayRecord], into: candidate.deliveryLog)
         }
         try persistManifest(candidate)
     }
     @discardableResult
-    func importSharedManifest(_ incoming: SharedManifest, filteredDocument: ManifestDocument? = nil, preserveDeliveredCompletion: Bool = false, report: ManifestImportReport? = nil, payRecord: DeliveryDayRecord? = nil) throws -> Bool {
+    func importSharedManifest(_ incoming: SharedManifest, filteredDocument: ManifestDocument? = nil, preserveDeliveredCompletion: Bool = false, report: ManifestImportReport? = nil, payRecord: DeliveryDayRecord? = nil, autoLogToPayTracker: Bool = true) throws -> Bool {
         try incoming.validate()
         if try hasImportedManifest(incoming.id) { return false }
         let targetDocument = filteredDocument ?? incoming.document
         var candidate = try personal.replacingManifest(targetDocument, discardingSharedThrough: incoming.createdAt, preserveDeliveredCompletion: preserveDeliveredCompletion, report: report)
-        if let payRecord, payRecord.effectiveDeliveredStops > 0 {
-            candidate.deliveryLog = DeliveryPayLog.upserting([payRecord], into: candidate.deliveryLog)
+        let resolvedPayRecord = payRecord ?? (autoLogToPayTracker ? makeAutoPayRecord(for: targetDocument, report: report, in: candidate) : nil)
+        if let resolvedPayRecord, resolvedPayRecord.effectiveDeliveredStops > 0 {
+            candidate.deliveryLog = DeliveryPayLog.upserting([resolvedPayRecord], into: candidate.deliveryLog)
         }
         try persistManifest(candidate, sharedID: incoming.id)
         return true
@@ -795,6 +823,19 @@ final class AppStore: ObservableObject {
                 backup.deliveryLog.removeAll { $0.dayKey == oldKey }
             }
             backup.deliveryLog = DeliveryPayLog.upserting([record], into: backup.deliveryLog, preserveManualFields: false)
+            if var session = backup.activeShiftSession,
+               session.dayKey == record.dayKey,
+               let reviews = record.multiPackageReviews {
+                for item in reviews {
+                    _ = session.resolveMultiPackageReview(
+                        id: item.id,
+                        resolution: item.resolution,
+                        paidStopCount: item.paidStopCount,
+                        notes: item.notes
+                    )
+                }
+                backup.activeShiftSession = session
+            }
         }
     }
     @discardableResult
@@ -809,13 +850,53 @@ final class AppStore: ObservableObject {
             backup.paySettings = settings
         }
     }
-    func setActiveShiftSession(_ session: ShiftTrackingSession, persist: Bool, syncPayLog: Bool) {
+    enum ShiftPayLogSyncMode {
+        case none
+        case backgroundGPS
+        case forceGPSRecord
+    }
+    func setActiveShiftSession(_ session: ShiftTrackingSession, persist: Bool, syncMode: ShiftPayLogSyncMode) {
         if persist && !deliveryCompletionPending && !privatePackImportPending {
             _ = updatePersonal { backup in
                 backup.activeShiftSession = session
-                if syncPayLog {
+                switch syncMode {
+                case .none:
+                    break
+                case .forceGPSRecord:
                     let stats = session.accounting
                     if stats.verifiedPaidStops > 0 || !session.nonApartmentMultiPackageReviews.isEmpty {
+                        let record = session.toDeliveryDayRecord()
+                        backup.deliveryLog = DeliveryPayLog.upserting([record], into: backup.deliveryLog, preserveManualFields: true)
+                    }
+                case .backgroundGPS:
+                    let stats = session.accounting
+                    if let idx = backup.deliveryLog.firstIndex(where: { $0.dayKey == session.dayKey }) {
+                        let existing = backup.deliveryLog[idx]
+                        if existing.countSource == .gpsVerified ||
+                            (existing.countSource == .loaded && stats.gpsVerifiedStops > 0 && stats.verifiedPaidStops >= existing.deliveredStops) {
+                            let record = session.toDeliveryDayRecord()
+                            backup.deliveryLog = DeliveryPayLog.upserting([record], into: backup.deliveryLog, preserveManualFields: true)
+                        } else if var reviews = backup.deliveryLog[idx].multiPackageReviews {
+                            let sessionByID = Dictionary(session.nonApartmentMultiPackageReviews.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                            var changed = false
+                            for rIdx in reviews.indices {
+                                guard let src = sessionByID[reviews[rIdx].id] else { continue }
+                                if src.gpsVerified && !reviews[rIdx].gpsVerified {
+                                    reviews[rIdx].gpsVerified = true
+                                    changed = true
+                                }
+                                if reviews[rIdx].gpsVerifiedAt == nil, let at = src.gpsVerifiedAt {
+                                    reviews[rIdx].gpsVerifiedAt = at
+                                    changed = true
+                                }
+                                if let dist = src.gpsDistanceM, (reviews[rIdx].gpsDistanceM == nil || dist < reviews[rIdx].gpsDistanceM!) {
+                                    reviews[rIdx].gpsDistanceM = dist
+                                    changed = true
+                                }
+                            }
+                            if changed { backup.deliveryLog[idx].multiPackageReviews = reviews }
+                        }
+                    } else if stats.verifiedPaidStops > 0 {
                         let record = session.toDeliveryDayRecord()
                         backup.deliveryLog = DeliveryPayLog.upserting([record], into: backup.deliveryLog, preserveManualFields: true)
                     }
@@ -823,6 +904,89 @@ final class AppStore: ObservableObject {
             }
         } else {
             personal.activeShiftSession = session
+        }
+    }
+    func applyShiftMultiPackageReview(
+        session: ShiftTrackingSession,
+        addressKey: String,
+        resolution: MultiPackageResolution,
+        paidStopCount: Int?,
+        notes: String?
+    ) {
+        guard !deliveryCompletionPending && !privatePackImportPending else {
+            personal.activeShiftSession = session
+            return
+        }
+        _ = updatePersonal { backup in
+            backup.activeShiftSession = session
+            if let idx = backup.deliveryLog.firstIndex(where: { $0.dayKey == session.dayKey }) {
+                if backup.deliveryLog[idx].countSource == .gpsVerified {
+                    let record = session.toDeliveryDayRecord()
+                    backup.deliveryLog = DeliveryPayLog.upserting([record], into: backup.deliveryLog, preserveManualFields: true)
+                } else {
+                    if backup.deliveryLog[idx].multiPackageReviews?.contains(where: { $0.id == addressKey }) == true {
+                        backup.deliveryLog[idx].resolveMultiPackageReview(id: addressKey, resolution: resolution, paidStopCount: paidStopCount)
+                        if let rIdx = backup.deliveryLog[idx].multiPackageReviews?.firstIndex(where: { $0.id == addressKey }) {
+                            if let notes { backup.deliveryLog[idx].multiPackageReviews?[rIdx].notes = notes }
+                            if let src = session.nonApartmentMultiPackageReviews.first(where: { $0.id == addressKey }) {
+                                if src.gpsVerified { backup.deliveryLog[idx].multiPackageReviews?[rIdx].gpsVerified = true }
+                                if backup.deliveryLog[idx].multiPackageReviews?[rIdx].gpsVerifiedAt == nil {
+                                    backup.deliveryLog[idx].multiPackageReviews?[rIdx].gpsVerifiedAt = src.gpsVerifiedAt
+                                }
+                                if let dist = src.gpsDistanceM {
+                                    backup.deliveryLog[idx].multiPackageReviews?[rIdx].gpsDistanceM = dist
+                                }
+                            }
+                        }
+                        backup.deliveryLog[idx].updatedAt = Date()
+                    } else if let src = session.nonApartmentMultiPackageReviews.first(where: { $0.id == addressKey }) {
+                        var list = backup.deliveryLog[idx].multiPackageReviews ?? []
+                        list.append(src)
+                        backup.deliveryLog[idx].multiPackageReviews = list
+                        backup.deliveryLog[idx].updatedAt = Date()
+                    }
+                }
+            } else {
+                let record = session.toDeliveryDayRecord()
+                backup.deliveryLog = DeliveryPayLog.upserting([record], into: backup.deliveryLog, preserveManualFields: true)
+            }
+        }
+    }
+    func applyShiftStopStatus(session: ShiftTrackingSession, oldStop: TrackedShiftStop, newStop: TrackedShiftStop) {
+        guard !deliveryCompletionPending && !privatePackImportPending else {
+            personal.activeShiftSession = session
+            return
+        }
+        _ = updatePersonal { backup in
+            backup.activeShiftSession = session
+            if let idx = backup.deliveryLog.firstIndex(where: { $0.dayKey == session.dayKey }) {
+                if backup.deliveryLog[idx].countSource == .gpsVerified {
+                    let record = session.toDeliveryDayRecord()
+                    backup.deliveryLog = DeliveryPayLog.upserting([record], into: backup.deliveryLog, preserveManualFields: true)
+                } else {
+                    let governedByReview = !newStop.isApartment &&
+                        (backup.deliveryLog[idx].multiPackageReviews?.contains(where: { $0.id == newStop.addressKey }) ?? false)
+                    if !governedByReview {
+                        let wasCounted: Int
+                        let nowCounted: Int
+                        if backup.deliveryLog[idx].countSource == .delivered {
+                            wasCounted = oldStop.isPaid ? oldStop.paidStopCount : 0
+                            nowCounted = newStop.isPaid ? newStop.paidStopCount : 0
+                        } else {
+                            wasCounted = (oldStop.verification == .unpaidExcluded) ? 0 : max(1, oldStop.paidStopCount)
+                            nowCounted = (newStop.verification == .unpaidExcluded) ? 0 : max(1, newStop.paidStopCount)
+                        }
+                        let delta = nowCounted - wasCounted
+                        if delta != 0 {
+                            backup.deliveryLog[idx].deliveredStops = max(0, backup.deliveryLog[idx].deliveredStops + delta)
+                            backup.deliveryLog[idx].updatedAt = Date()
+                        }
+                    }
+                }
+            } else if session.accounting.verifiedPaidStops > 0 {
+                let record = session.toDeliveryDayRecord()
+                backup.deliveryLog = DeliveryPayLog.upserting([record], into: backup.deliveryLog, preserveManualFields: true)
+            }
         }
     }
     @discardableResult

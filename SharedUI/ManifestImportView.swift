@@ -106,8 +106,21 @@ struct ManifestImportView: View {
                             let activeStops = filtered.document.result.stops
                             let report = filtered.report
                             let dateLabels = formattedInferredDate(for: selection.name)
-                            let previewPayRecord = DeliveryPayLog.makeRecord(from: selection)
-                            let multiPkgCount = previewPayRecord.multiPackageStops?.count ?? 0
+                            let plan: ApartmentRoutePlan? = sharing ? nil : (
+                                directoryIndex.map {
+                                    ApartmentRoutePlan.make(stops: activeStops, directory: $0, rules: rules)
+                                } ?? ApartmentRoutePlan.make(stops: activeStops, communities: communities, rules: rules)
+                            )
+                            let previewPayRecord = sharing
+                                ? DeliveryPayLog.makeRecord(from: selection)
+                                : DeliveryPayLog.makeRecord(
+                                    fromStops: activeStops,
+                                    manifestName: selection.name,
+                                    importReport: report,
+                                    apartmentPlan: plan
+                                )
+                            let nonAptMultiCount = previewPayRecord.multiPackageReviews?.count ?? 0
+                            let multiPkgCount = nonAptMultiCount > 0 ? nonAptMultiCount : (previewPayRecord.multiPackageStops?.count ?? 0)
 
                             Section {
                                 VStack(alignment: .leading, spacing: 3) {
@@ -117,8 +130,8 @@ struct ManifestImportView: View {
                                         .foregroundStyle(.teal)
                                         .accessibilityIdentifier("manifest.inferred-date")
                                 }
-                                Text(sharing ? "Save this day, then open ApartmentFinder to filter statuses, log to Stops & Pay, or start mini-routes." :
-                                        "This clears the previous manifest and its delivery progress. Your saved door pins stay.")
+                                Text(sharing ? "Save this day, then open ApartmentFinder to import your route and add these stops to Stops & Pay." :
+                                        "Importing loads your apartment mini-routes and automatically adds these stops to Stops & Pay. Your saved door pins stay.")
                                 if summary.hasDeliveredStops {
                                     HStack(spacing: 10) {
                                         Image(systemName: "checkmark.seal.fill")
@@ -160,14 +173,13 @@ struct ManifestImportView: View {
                                     .padding(.vertical, 2)
                                 }
                                 if multiPkgCount > 0 {
-                                    Text("\(multiPkgCount) same-address multi-package \(multiPkgCount == 1 ? "stop" : "stops") (different units already count separately; tap +1 for 2-recipient houses in Stops & Pay).")
+                                    Text(nonAptMultiCount > 0
+                                         ? "\(nonAptMultiCount) non-apartment multi-package \(nonAptMultiCount == 1 ? "house" : "houses") ready to review in Stops & Pay."
+                                         : "\(multiPkgCount) same-address multi-package \(multiPkgCount == 1 ? "stop" : "stops") (different units already count separately; review multi-recipient houses in Stops & Pay).")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
-                                if !sharing {
-                                    let plan = directoryIndex.map {
-                                        ApartmentRoutePlan.make(stops: activeStops, directory: $0, rules: rules)
-                                    } ?? ApartmentRoutePlan.make(stops: activeStops, communities: communities, rules: rules)
+                                if let plan {
                                     Text("\(plan.groups.count) apartment communities · \(plan.groups.reduce(0) { $0 + $1.stops.count }) apartment stops").font(.headline)
                                     Text("\(plan.unmatched.count) other stops to review").font(.caption).foregroundStyle(.secondary)
                                     if report.excludedStops > 0 || report.excludedPackages > 0 {
@@ -266,8 +278,40 @@ struct ManifestImportView: View {
                             }
                             ForEach(selection.result.errors, id: \.self) { Text($0).foregroundStyle(.orange) }
                             Section {
+                                Button {
+                                    saving = true
+                                    do {
+                                        let submission: ManifestImportSubmission
+                                        if sharing {
+                                            let full = selection.filtered(by: allKeys)
+                                            submission = ManifestImportSubmission(document: selection, report: full.report, markDeliveredCompleted: false)
+                                        } else {
+                                            let payRecord = previewPayRecord.effectiveDeliveredStops > 0 ? previewPayRecord : nil
+                                            submission = ManifestImportSubmission(
+                                                document: filtered.document,
+                                                report: report,
+                                                markDeliveredCompleted: markDeliveredCompleted && summary.hasDeliveredStops,
+                                                payRecord: payRecord
+                                            )
+                                        }
+                                        try save(submission)
+                                        if sharing { saved = true }
+                                    } catch { self.error = error.localizedDescription }
+                                    saving = false
+                                } label: {
+                                    if sharing {
+                                        Text("Save to ApartmentFinder")
+                                            .fontWeight(.semibold)
+                                    } else {
+                                        Label("Import Stops & Add to Stops & Pay", systemImage: "square.and.arrow.down.fill")
+                                            .fontWeight(.semibold)
+                                            .foregroundStyle(.green)
+                                    }
+                                }
+                                .disabled(!(sharing ? selection.result.canImport : filtered.document.result.canImport) || saving)
+                                .accessibilityIdentifier("manifest.import")
+
                                 if !sharing, let logToPayTracker, previewPayRecord.effectiveDeliveredStops > 0 && (summary.hasDeliveredStops || summary.hasLoadedStops) {
-                                    let kindWord = summary.hasDeliveredStops ? "Delivered" : "Loaded"
                                     Button {
                                         saving = true
                                         do {
@@ -275,8 +319,8 @@ struct ManifestImportView: View {
                                         } catch { self.error = error.localizedDescription }
                                         saving = false
                                     } label: {
-                                        Label("Log \(previewPayRecord.effectiveDeliveredStops) \(kindWord) Stops to Pay Tracker (\(dateLabels.short))", systemImage: "dollarsign.circle.fill")
-                                            .foregroundStyle(.green)
+                                        Label("Log Only to Stops & Pay (\(previewPayRecord.effectiveDeliveredStops) stops · \(dateLabels.short))", systemImage: "dollarsign.circle")
+                                            .foregroundStyle(.teal)
                                     }
                                     .disabled(saving)
                                     .accessibilityIdentifier("manifest.log-pay")
@@ -294,36 +338,17 @@ struct ManifestImportView: View {
                                             } catch { self.error = error.localizedDescription }
                                             saving = false
                                         } label: {
-                                            Label("Log All \(loggableDocs.count) Days to Pay Tracker", systemImage: "calendar.badge.plus")
+                                            Label("Log All \(loggableDocs.count) Days to Stops & Pay", systemImage: "calendar.badge.plus")
                                                 .foregroundStyle(.teal)
                                         }
                                         .disabled(saving)
                                         .accessibilityIdentifier("manifest.log-pay-all")
                                     }
                                 }
-                                Button(sharing ? "Save to ApartmentFinder" : "Import & Find Apartments") {
-                                    saving = true
-                                    do {
-                                        let submission: ManifestImportSubmission
-                                        if sharing {
-                                            let full = selection.filtered(by: allKeys)
-                                            submission = ManifestImportSubmission(document: selection, report: full.report, markDeliveredCompleted: false)
-                                        } else {
-                                            let payRecord = summary.hasDeliveredStops ? DeliveryPayLog.makeRecord(from: selection) : nil
-                                            submission = ManifestImportSubmission(
-                                                document: filtered.document,
-                                                report: report,
-                                                markDeliveredCompleted: markDeliveredCompleted && summary.hasDeliveredStops,
-                                                payRecord: payRecord
-                                            )
-                                        }
-                                        try save(submission)
-                                        if sharing { saved = true }
-                                    } catch { self.error = error.localizedDescription }
-                                    saving = false
+                            } footer: {
+                                if !sharing && previewPayRecord.effectiveDeliveredStops > 0 {
+                                    Text("Importing automatically adds \(previewPayRecord.effectiveDeliveredStops) stops under \(dateLabels.short) in Stops & Pay. Use \"Log Only\" if you want to keep your current Apartments route.")
                                 }
-                                .disabled(!(sharing ? selection.result.canImport : filtered.document.result.canImport) || saving)
-                                .accessibilityIdentifier("manifest.import")
                             }
                             if discard != nil {
                                 Button("Discard shared manifest", role: .destructive) { confirmingDiscard = true }

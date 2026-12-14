@@ -68,8 +68,7 @@ struct PayTrackerView: View {
             apartmentPlan: store.apartmentPlan
         )
         guard record.effectiveDeliveredStops > 0 else { return nil }
-        if let existing = store.personal.deliveryLog.first(where: { $0.dayKey == record.dayKey }),
-           existing.effectiveDeliveredStops >= record.effectiveDeliveredStops {
+        if store.personal.deliveryLog.contains(where: { $0.dayKey == record.dayKey }) {
             return nil
         }
         return record
@@ -185,10 +184,14 @@ struct PayTrackerView: View {
                     .accessibilityIdentifier("payTracker.shiftBreakdown")
 
                     if stats.verifiedPaidStops > 0 {
+                        let usingGPSCount = store.personal.deliveryLog.first(where: { $0.dayKey == session.dayKey })?.countSource == .gpsVerified
                         Button {
                             shiftTracker.saveSessionToPayLog()
                         } label: {
-                            Label("Sync to Pay Log", systemImage: "arrow.triangle.2.circlepath")
+                            Label(
+                                usingGPSCount ? "GPS Synced" : "Use GPS (\(stats.verifiedPaidStops))",
+                                systemImage: usingGPSCount ? "checkmark.circle.fill" : "arrow.triangle.2.circlepath"
+                            )
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
@@ -425,7 +428,7 @@ struct PayTrackerView: View {
                         ContentUnavailableView(
                             period == .allTime ? "No delivered days logged yet" : "No days logged for \(period.title)",
                             systemImage: "dollarsign.circle",
-                            description: Text("Export your manifest after finishing your deliveries and import it here to count your delivered stops and track pay.")
+                            description: Text("Imported manifests automatically appear here. You can also import an end-of-day or previous day's manifest above.")
                         )
                     }
                 } else {

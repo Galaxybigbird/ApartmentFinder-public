@@ -210,4 +210,49 @@ final class DeliveryPayLogTests: XCTestCase {
         let reloaded = try PersonalBackup.read(backup.data())
         XCTAssertEqual(reloaded.deliveryLog, upserted)
     }
+
+    func testImportReportExcludedExceptionsDoNotInflateNotLoadedAndUpsertingPreservesGPSBadges() throws {
+        let cal = fixedCalendar
+        let csv = header + """
+        p1,Loaded,08:00,private,1,500 Oak St
+        p2,Loaded,08:00,private,1,500 Oak St
+        p3,Delivery Attempted,09:00,private,2,600 Pine St
+        """
+        let doc = ManifestDocument(name: "2026-12-14.csv", result: try RouteCSV.parse(csv))
+        let summary = ManifestEventSummary.summarize(doc.result.stops)
+        let loadedOnlyKeys = Set(summary.groups.filter { $0.kind == .loaded }.map(\.key))
+        let filtered = doc.filtered(by: loadedOnlyKeys)
+
+        var record = DeliveryPayLog.makeRecord(
+            fromStops: filtered.document.result.stops,
+            manifestName: doc.name,
+            importReport: filtered.report,
+            calendar: cal
+        )
+        XCTAssertEqual(record.dayKey, "2026-12-14")
+        XCTAssertEqual(record.countSource, .loaded)
+        XCTAssertEqual(record.deliveredStops, 1)
+        XCTAssertEqual(record.notLoadedStops, 0)
+        XCTAssertEqual(record.exceptionStops, 1)
+        XCTAssertEqual(record.statuses.count, 2)
+
+        // GPS verification metadata on a pending review survives same-day re-import.
+        XCTAssertEqual(record.multiPackageReviews?.count, 1)
+        let visitTime = Date(timeIntervalSince1970: 1_797_264_000)
+        record.multiPackageReviews?[0].gpsVerified = true
+        record.multiPackageReviews?[0].gpsVerifiedAt = visitTime
+        record.multiPackageReviews?[0].gpsDistanceM = 11.5
+
+        let reimported = DeliveryPayLog.makeRecord(
+            fromStops: filtered.document.result.stops,
+            manifestName: doc.name,
+            importReport: filtered.report,
+            calendar: cal
+        )
+        let merged = DeliveryPayLog.upserting([reimported], into: [record])
+        XCTAssertEqual(merged.count, 1)
+        XCTAssertEqual(merged[0].multiPackageReviews?.first?.gpsVerified, true)
+        XCTAssertEqual(merged[0].multiPackageReviews?.first?.gpsVerifiedAt, visitTime)
+        XCTAssertEqual(merged[0].multiPackageReviews?.first?.gpsDistanceM, 11.5)
+    }
 }

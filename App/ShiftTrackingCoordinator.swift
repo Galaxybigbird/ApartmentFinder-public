@@ -47,7 +47,7 @@ final class ShiftTrackingCoordinator: ObservableObject {
             geocodeTask?.cancel()
             geocodeTask = nil
             isGeocoding = false
-            persistSessionNow(syncToPayLog: true)
+            persistSessionNow(syncMode: .backgroundGPS)
         }
     }
 
@@ -76,12 +76,27 @@ final class ShiftTrackingCoordinator: ObservableObject {
                 importReport: manifest.importReport,
                 existing: store.personal.activeShiftSession
             )
+            // Hydrate any already-reviewed multi-package decisions saved on the same day's pay log.
+            if let loggedDay = store.personal.deliveryLog.first(where: { $0.dayKey == session.dayKey }),
+               let loggedReviews = loggedDay.multiPackageReviews {
+                let loggedByID = Dictionary(loggedReviews.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                for item in session.nonApartmentMultiPackageReviews where item.resolution == .pendingReview {
+                    if let saved = loggedByID[item.id], saved.resolution != .pendingReview {
+                        _ = session.resolveMultiPackageReview(
+                            id: item.id,
+                            resolution: saved.resolution,
+                            paidStopCount: saved.paidStopCount,
+                            notes: saved.notes
+                        )
+                    }
+                }
+            }
             boundManifestID = manifest.id
         }
 
         // Map all apartment stops immediately (0 ms offline from catalog & unit pins!).
         applyOfflineApartmentCoordinates(to: &session, using: store)
-        store.setActiveShiftSession(session, persist: true, syncPayLog: false)
+        store.setActiveShiftSession(session, persist: true, syncMode: .none)
 
         if autoGeocode || isTracking {
             startGeocodingUnmappedStops(for: manifest.id)
@@ -101,19 +116,27 @@ final class ShiftTrackingCoordinator: ObservableObject {
     func resolveMultiPackageReview(id addressKey: String, resolution: MultiPackageResolution, paidStopCount: Int? = nil, notes: String? = nil) {
         guard let store, var session = store.personal.activeShiftSession else { return }
         guard session.resolveMultiPackageReview(id: addressKey, resolution: resolution, paidStopCount: paidStopCount, notes: notes) else { return }
-        store.setActiveShiftSession(session, persist: true, syncPayLog: true)
+        store.applyShiftMultiPackageReview(
+            session: session,
+            addressKey: addressKey,
+            resolution: resolution,
+            paidStopCount: paidStopCount,
+            notes: notes
+        )
     }
 
     /// Manually sets a single shift stop's paid / unpaid status and syncs pay log.
     func setStopStatus(stopID: String, verification: StopVerificationSource, paidStopCount: Int? = nil) {
         guard let store, var session = store.personal.activeShiftSession else { return }
-        guard session.setStopStatus(stopID: stopID, verification: verification, paidStopCount: paidStopCount) else { return }
-        store.setActiveShiftSession(session, persist: true, syncPayLog: true)
+        guard let oldStop = session.stops.first(where: { $0.id == stopID }) else { return }
+        guard session.setStopStatus(stopID: stopID, verification: verification, paidStopCount: paidStopCount),
+              let newStop = session.stops.first(where: { $0.id == stopID }) else { return }
+        store.applyShiftStopStatus(session: session, oldStop: oldStop, newStop: newStop)
     }
 
-    /// Explicitly saves today's live shift verified counts into the Stops & Pay history log.
+    /// Explicitly saves today's live shift GPS-verified counts into the Stops & Pay history log.
     func saveSessionToPayLog() {
-        persistSessionNow(syncToPayLog: true)
+        persistSessionNow(syncMode: .forceGPSRecord)
     }
 
     // MARK: - Private
@@ -126,19 +149,19 @@ final class ShiftTrackingCoordinator: ObservableObject {
                 lastVerifiedSummary = "Verified Stop \(stop.stopLabel) · \(stop.address)"
             }
             lastPersistAt = Date()
-            store.setActiveShiftSession(session, persist: true, syncPayLog: true)
+            store.setActiveShiftSession(session, persist: true, syncMode: .backgroundGPS)
         } else {
             let now = Date()
             let shouldPersist = now.timeIntervalSince(lastPersistAt) >= 30
             if shouldPersist { lastPersistAt = now }
-            store.setActiveShiftSession(session, persist: shouldPersist, syncPayLog: false)
+            store.setActiveShiftSession(session, persist: shouldPersist, syncMode: .none)
         }
     }
 
-    private func persistSessionNow(syncToPayLog: Bool) {
+    private func persistSessionNow(syncMode: AppStore.ShiftPayLogSyncMode) {
         guard let store, let session = store.personal.activeShiftSession else { return }
         lastPersistAt = Date()
-        store.setActiveShiftSession(session, persist: true, syncPayLog: syncToPayLog)
+        store.setActiveShiftSession(session, persist: true, syncMode: syncMode)
     }
 
     private func applyOfflineApartmentCoordinates(to session: inout ShiftTrackingSession, using store: AppStore) {
@@ -180,7 +203,7 @@ final class ShiftTrackingCoordinator: ObservableObject {
                 let hits = currentSession.assignCoordinate(coord, precision: .houseAddress, forStopIDs: ids)
                 if !hits.isEmpty { verifiedAny = true }
             }
-            currentStore.setActiveShiftSession(currentSession, persist: true, syncPayLog: verifiedAny)
+            currentStore.setActiveShiftSession(currentSession, persist: true, syncMode: verifiedAny ? .backgroundGPS : .none)
         }
     }
 
@@ -229,7 +252,7 @@ final class ShiftTrackingCoordinator: ObservableObject {
                         if let lastID = retroHits.last, let stop = current.stops.first(where: { $0.id == lastID }) {
                             self.lastVerifiedSummary = "Verified Stop \(stop.stopLabel) · \(stop.address)"
                         }
-                        store.setActiveShiftSession(current, persist: !retroHits.isEmpty, syncPayLog: !retroHits.isEmpty)
+                        store.setActiveShiftSession(current, persist: !retroHits.isEmpty, syncMode: !retroHits.isEmpty ? .backgroundGPS : .none)
                     }
                 },
                 onProgress: { [weak self] done, total in
@@ -242,7 +265,7 @@ final class ShiftTrackingCoordinator: ObservableObject {
             )
             await MainActor.run {
                 self.isGeocoding = false
-                self.persistSessionNow(syncToPayLog: false)
+                self.persistSessionNow(syncMode: .none)
             }
         }
     }

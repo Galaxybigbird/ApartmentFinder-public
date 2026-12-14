@@ -61,6 +61,7 @@ jobs:
             -only-testing:ApartmentFinderTests/ManifestReplacementTests/testDirectImportReplacesOldCompletedRouteAndKeepsPersonalMapWorkAcrossReopen \
             -only-testing:ApartmentFinderTests/ManifestReplacementTests/testSharedManifestCommitAppliesLastEventFilterAndPersistsImportReport \
             -only-testing:ApartmentFinderTests/ManifestReplacementTests/testSharedManifestLogToPayTrackerKeepsActiveRouteAndPersistsAcrossReopen \
+            -only-testing:ApartmentFinderTests/ManifestReplacementTests/testImportingLoadedManifestAutomaticallyAddsToStopsAndPayAndPreservesReviewDeltas \
             CODE_SIGNING_ALLOWED=NO | tee "$RUNNER_TEMP/ios-manifest-tests.log"
           grep -E "Test Case .* (passed|failed)|Executed .* tests|TEST SUCCEEDED" "$RUNNER_TEMP/ios-manifest-tests.log"
 

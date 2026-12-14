@@ -79,7 +79,11 @@ struct RootView: View {
                 sharing: false,
                 communities: store.communities,
                 directoryIndex: store.directoryIndex,
-                rules: store.personal.apartmentRules,
+                rules: PersonalCommunityDirectory.preservingRules(
+                    places: store.personal.places,
+                    rules: store.personal.apartmentRules,
+                    communities: store.communities
+                ),
                 payRatePerStop: store.personal.paySettings.ratePerStop,
                 logToPayTracker: { docs in
                     try imports.logToPayTracker(docs, store: store)

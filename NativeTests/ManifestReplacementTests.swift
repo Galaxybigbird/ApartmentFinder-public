@@ -229,13 +229,16 @@ final class ManifestReplacementTests: XCTestCase {
         let reopened = try fictionalStore(at: path)
         XCTAssertEqual(reopened.personal.stops.count, 3)
         XCTAssertEqual(reopened.personal.activeManifest?.importReport, filtered.report)
+        XCTAssertEqual(reopened.personal.deliveryLog.count, 1)
+        XCTAssertEqual(reopened.personal.deliveryLog[0].deliveredStops, 1)
+        XCTAssertEqual(reopened.personal.deliveryLog[0].notLoadedStops, 1)
     }
 
     func testSharedManifestLogToPayTrackerKeepsActiveRouteAndPersistsAcrossReopen() throws {
         let path = storeURL(), pending = inbox()
         defer { try? FileManager.default.removeItem(at: pending.directory) }
         let store = try fictionalStore(at: path)
-        let activeDoc = try document("morning.csv", "sequence,address,unit,notes\n1,100 Fictional Manifest Rd,F101,\n")
+        let activeDoc = try document("2026-12-08-morning.csv", "sequence,address,unit,notes\n1,100 Fictional Manifest Rd,F101,\n")
         try store.importManifest(activeDoc)
         XCTAssertTrue(store.updatePaySettings(DeliveryPaySettings(ratePerStop: 1.75, weekStartWeekday: 1)))
 
@@ -253,20 +256,100 @@ final class ManifestReplacementTests: XCTestCase {
         let requestDocs = try XCTUnwrap(coordinator.request?.documents)
         try coordinator.logToPayTracker(requestDocs, store: store)
 
-        // Active Apartments route stays intact while Pay Tracker logs 2 unique Delivered stops.
+        // Active Apartments route stays intact while Pay Tracker has both the auto-logged active day and the logged 2026-12-07 day.
         XCTAssertEqual(store.personal.stops.count, 1)
-        XCTAssertEqual(store.personal.activeManifest?.name, "morning.csv")
+        XCTAssertEqual(store.personal.activeManifest?.name, "2026-12-08-morning.csv")
         XCTAssertTrue(try store.hasImportedManifest(queued.id))
-        XCTAssertEqual(store.personal.deliveryLog.count, 1)
-        XCTAssertEqual(store.personal.deliveryLog[0].dayKey, "2026-12-07")
-        XCTAssertEqual(store.personal.deliveryLog[0].deliveredStops, 2)
-        XCTAssertEqual(store.personal.deliveryLog[0].deliveredPackages, 3)
-        XCTAssertEqual(store.personal.deliveryLog[0].notLoadedStops, 1)
-        XCTAssertEqual(store.personal.deliveryLog[0].earnings(defaultRate: store.personal.paySettings.ratePerStop), 3.50, accuracy: 0.001)
+        XCTAssertEqual(store.personal.deliveryLog.count, 2)
+        let loggedDec7 = try XCTUnwrap(store.personal.deliveryLog.first { $0.dayKey == "2026-12-07" })
+        XCTAssertEqual(loggedDec7.deliveredStops, 2)
+        XCTAssertEqual(loggedDec7.deliveredPackages, 3)
+        XCTAssertEqual(loggedDec7.notLoadedStops, 1)
+        XCTAssertEqual(loggedDec7.earnings(defaultRate: store.personal.paySettings.ratePerStop), 3.50, accuracy: 0.001)
 
         let reopened = try fictionalStore(at: path)
         XCTAssertEqual(reopened.personal.deliveryLog, store.personal.deliveryLog)
         XCTAssertEqual(reopened.personal.paySettings.ratePerStop, 1.75)
+    }
+
+    func testImportingLoadedManifestAutomaticallyAddsToStopsAndPayAndPreservesReviewDeltas() throws {
+        let path = storeURL(), pending = inbox()
+        defer { try? FileManager.default.removeItem(at: pending.directory) }
+        let store = try fictionalStore(at: path)
+
+        // Sample route must never pollute real Stops & Pay history.
+        store.loadSampleRoute()
+        XCTAssertTrue(store.personal.deliveryLog.isEmpty)
+
+        // Morning manifest with Loaded stops, 1 unloaded row, 1 apartment (2 pkgs), 1 single-pkg house, and 1 multi-pkg house.
+        let csv = """
+            Barcode,Last Event,Last Event Time,Last GPS Location,Seq No,Address
+            p1,Loaded,08:00,private,1,100 Fictional Manifest Rd Apt F101
+            p2,Loaded,08:00,private,1,100 Fictional Manifest Rd Apt F101
+            p3,Loaded,08:01,private,2,500 Fictional Oak St
+            p4,Loaded,08:01,private,2,500 Fictional Oak St
+            p5,Loaded,08:02,private,3,600 Fictional Pine St
+            p6,Warehouse,05:00,private,4,700 Fictional Unloaded Ln
+            """
+        let fullDoc = try document("OnTrac OnRoute_manifest_2026-12-14.csv", csv)
+        let summary = ManifestEventSummary.summarize(fullDoc.result.stops)
+        let filtered = fullDoc.filtered(by: summary.defaultSelectedKeys)
+        let coordinator = ManifestImportCoordinator(inboxProvider: { pending })
+        coordinator.request = ManifestImportRequest(documents: [fullDoc])
+
+        // Commit WITHOUT manually passing a payRecord: importing stops must automatically add them to Stops & Pay!
+        try coordinator.commit(filtered.document, store: store, report: filtered.report)
+
+        XCTAssertEqual(store.personal.deliveryLog.count, 1)
+        let logged = try XCTUnwrap(store.personal.deliveryLog.first)
+        XCTAssertEqual(logged.dayKey, "2026-12-14")
+        XCTAssertEqual(logged.countSource, .loaded)
+        XCTAssertEqual(logged.deliveredStops, 3) // Apt F101 + 500 Oak + 600 Pine (700 Unloaded excluded)
+        XCTAssertEqual(logged.deliveredPackages, 5)
+        XCTAssertEqual(logged.notLoadedStops, 1)
+        // Apartments are excluded from non-apartment multi-package reviews; only 500 Fictional Oak St appears.
+        XCTAssertEqual(logged.multiPackageReviews?.count, 1)
+        let reviewID = try XCTUnwrap(logged.multiPackageReviews?.first?.id)
+        XCTAssertEqual(logged.multiPackageReviews?.first?.address, "500 Fictional Oak St")
+
+        // Start shift coordinator and resolve the multi-package house review: exact +1 / -1 delta without clobbering 3 -> 2!
+        let location = LocationService()
+        let shiftTracker = ShiftTrackingCoordinator()
+        shiftTracker.bind(store: store, location: location)
+        XCTAssertEqual(store.personal.activeShiftSession?.dayKey, "2026-12-14")
+
+        shiftTracker.resolveMultiPackageReview(id: reviewID, resolution: .multiPaidStops, paidStopCount: 2)
+        XCTAssertEqual(store.personal.deliveryLog.first?.deliveredStops, 4)
+        XCTAssertEqual(store.personal.deliveryLog.first?.countSource, .loaded)
+
+        shiftTracker.resolveMultiPackageReview(id: reviewID, resolution: .unpaid, paidStopCount: 0)
+        XCTAssertEqual(store.personal.deliveryLog.first?.deliveredStops, 2)
+
+        shiftTracker.resolveMultiPackageReview(id: reviewID, resolution: .singlePaidStop, paidStopCount: 1)
+        XCTAssertEqual(store.personal.deliveryLog.first?.deliveredStops, 3)
+
+        // Marking a single unvisited stop unpaid reduces Loaded count by 1 without collapsing the whole day.
+        let pineStop = try XCTUnwrap(store.personal.activeShiftSession?.stops.first { $0.address == "600 Fictional Pine St" })
+        shiftTracker.setStopStatus(stopID: pineStop.id, verification: .unpaidExcluded, paidStopCount: 0)
+        XCTAssertEqual(store.personal.deliveryLog.first?.deliveredStops, 2)
+        shiftTracker.setStopStatus(stopID: pineStop.id, verification: .unverified, paidStopCount: 1)
+        XCTAssertEqual(store.personal.deliveryLog.first?.deliveredStops, 3)
+
+        // Mid-shift background GPS sync (only 1 verified stop so far) must NOT clobber the 3 Loaded stops!
+        var midShift = try XCTUnwrap(store.personal.activeShiftSession)
+        _ = midShift.setStopStatus(stopID: pineStop.id, verification: .gpsVerified, paidStopCount: 1)
+        store.setActiveShiftSession(midShift, persist: true, syncMode: .backgroundGPS)
+        XCTAssertEqual(store.personal.deliveryLog.first?.deliveredStops, 3)
+        XCTAssertEqual(store.personal.deliveryLog.first?.countSource, .loaded)
+
+        // Explicitly tapping "Use GPS" switches today's pay log entry to the GPS-verified count.
+        shiftTracker.saveSessionToPayLog()
+        XCTAssertEqual(store.personal.deliveryLog.first?.countSource, .gpsVerified)
+        XCTAssertEqual(store.personal.deliveryLog.first?.deliveredStops, 2) // Pine GPS + 500 Oak singlePaidStop
+
+        // Persists cleanly across store reopen.
+        let reopened = try fictionalStore(at: path)
+        XCTAssertEqual(reopened.personal.deliveryLog, store.personal.deliveryLog)
     }
 
     private func date(_ shared: SharedManifest, in inbox: ManifestInbox, secondsBeforeNow: TimeInterval) throws -> SharedManifest {

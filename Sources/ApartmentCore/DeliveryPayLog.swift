@@ -370,7 +370,7 @@ public enum DeliveryPayLog {
         }
 
         let statuses: [ManifestImportReport.StatusEntry]
-        if let importReport, !importReport.statuses.isEmpty, summary.notLoadedPackages == 0 && importReport.excludedPackages > 0 {
+        if let importReport, !importReport.statuses.isEmpty, importReport.excludedPackages > 0 {
             statuses = importReport.statuses.map { entry in
                 ManifestImportReport.StatusEntry(
                     key: entry.key,
@@ -433,6 +433,19 @@ public enum DeliveryPayLog {
             }
         }
 
+        let reportNotLoadedStops = importReport?.statuses
+            .filter { $0.kind == .notLoaded }
+            .reduce(0) { $0 + $1.uniqueStopCount } ?? 0
+        let reportExceptionStops = importReport?.statuses
+            .filter { $0.kind == .exception }
+            .reduce(0) { $0 + $1.uniqueStopCount } ?? 0
+        let excludedNotLoadedStops = (importReport?.statuses.isEmpty == false)
+            ? min(importReport?.excludedStops ?? 0, reportNotLoadedStops)
+            : (importReport?.excludedStops ?? 0)
+        let excludedExceptionStops = (importReport?.statuses.isEmpty == false)
+            ? min(importReport?.excludedStops ?? 0, reportExceptionStops)
+            : 0
+
         return DeliveryDayRecord(
             dayKey: key,
             manifestName: URL(fileURLWithPath: manifestName).lastPathComponent,
@@ -441,8 +454,8 @@ public enum DeliveryPayLog {
             deliveredPackages: countedPackages,
             totalManifestStops: importReport?.totalManifestStops ?? summary.totalUniqueStops,
             totalManifestPackages: importReport?.totalManifestPackages ?? summary.totalPackages,
-            notLoadedStops: max(summary.notLoadedUniqueStops, importReport?.excludedStops ?? 0),
-            exceptionStops: summary.exceptionUniqueStops,
+            notLoadedStops: max(summary.notLoadedUniqueStops, excludedNotLoadedStops),
+            exceptionStops: max(summary.exceptionUniqueStops, excludedExceptionStops),
             remainingLoadedStops: countSource == .delivered ? summary.loadedUniqueStops : 0,
             statuses: statuses,
             countSource: countSource,
@@ -475,18 +488,18 @@ public enum DeliveryPayLog {
                     let priorMap = Dictionary(priorReviews.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                     var delta = 0
                     record.multiPackageReviews = incomingReviews.map { item in
-                        guard item.resolution == .pendingReview,
-                              let saved = priorMap[item.id],
-                              saved.resolution != .pendingReview else { return item }
+                        guard let saved = priorMap[item.id] else { return item }
                         var updated = item
-                        updated.resolution = saved.resolution
-                        let clamped = min(max(0, saved.paidStopCount), updated.packageCount)
-                        delta += (clamped - updated.paidStopCount)
-                        updated.paidStopCount = clamped
                         updated.gpsVerified = updated.gpsVerified || saved.gpsVerified
                         updated.gpsVerifiedAt = updated.gpsVerifiedAt ?? saved.gpsVerifiedAt
                         updated.gpsDistanceM = updated.gpsDistanceM ?? saved.gpsDistanceM
                         if updated.notes.isEmpty { updated.notes = saved.notes }
+                        if item.resolution == .pendingReview && saved.resolution != .pendingReview {
+                            updated.resolution = saved.resolution
+                            let clamped = min(max(0, saved.paidStopCount), updated.packageCount)
+                            delta += (clamped - updated.paidStopCount)
+                            updated.paidStopCount = clamped
+                        }
                         return updated
                     }
                     record.deliveredStops = max(0, record.deliveredStops + delta)
