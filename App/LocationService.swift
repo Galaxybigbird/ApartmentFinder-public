@@ -53,9 +53,12 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     private let manager: LocationManaging
     var isTrackingRequested: Bool { requested }
     private var requested: Bool { explicitRequest || isShiftTracking || mapOwners.values.contains(true) }
+    private var highPrecisionNeeded: Bool { explicitRequest || activeNavigation || recording || mapOwners.values.contains(true) }
+    private var lightweightShiftOnly: Bool { isShiftTracking && !highPrecisionNeeded }
     @ObservationIgnored private var explicitRequest = false
     @ObservationIgnored private var mapOwners: [UUID: Bool] = [:]
     @ObservationIgnored private var updating = false
+    @ObservationIgnored private var headingUpdating = false
     @ObservationIgnored private var authorizationRequested = false
     @ObservationIgnored private var alwaysAuthorizationRequested = false
     @ObservationIgnored private var activeNavigation = false
@@ -114,6 +117,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     private func suspendUpdates() {
         let wasUpdating = updating
         updating = false
+        headingUpdating = false
         directionTracking.reset()
         tracking.stop(); freshnessTimer = nil; publishState()
         if wasUpdating { manager.stopUpdatingLocation(); manager.stopUpdatingHeading() }
@@ -176,17 +180,37 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
                 manager.requestAlwaysAuthorization()
             }
             let needsBackground = activeNavigation || isShiftTracking
+            let lightweight = lightweightShiftOnly
+            manager.desiredAccuracy = lightweight ? kCLLocationAccuracyNearestTenMeters : kCLLocationAccuracyBestForNavigation
+            manager.distanceFilter = lightweight ? 8 : kCLDistanceFilterNone
+            manager.activityType = lightweight ? .other : .otherNavigation
+            manager.pausesLocationUpdatesAutomatically = false
             manager.allowsBackgroundLocationUpdates = needsBackground
-            manager.showsBackgroundLocationIndicator = needsBackground
+            manager.showsBackgroundLocationIndicator = activeNavigation || (isShiftTracking && manager.authorizationStatus != .authorizedAlways)
+
+            if lightweight {
+                freshnessTimer = nil
+                if headingUpdating {
+                    headingUpdating = false
+                    manager.stopUpdatingHeading()
+                }
+            } else {
+                if freshnessTimer == nil {
+                    freshnessTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect().sink { [weak self] now in
+                        self?.refreshFreshness(at: now)
+                    }
+                }
+                if !headingUpdating && CLLocationManager.headingAvailable() {
+                    headingUpdating = true
+                    manager.startUpdatingHeading()
+                }
+            }
+
             guard !updating else { return }
             updating = true
             tracking.start()
-            freshnessTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect().sink { [weak self] now in
-                self?.refreshFreshness(at: now)
-            }
-            status = "Acquiring GPS…"
+            status = lightweight ? "Background shift tracking active" : "Acquiring GPS…"
             manager.startUpdatingLocation()
-            if CLLocationManager.headingAvailable() { manager.startUpdatingHeading() }
         case .denied, .restricted:
             authorizationRequested = false
             pathRecording.pause("Location permission changed. Finish and save this section before recording again.")
@@ -206,14 +230,17 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard requested, updating else { return }
         let now = Date()
+        let lightweight = lightweightShiftOnly
         for sample in locations {
             let coord = Coordinate(latitude: sample.coordinate.latitude, longitude: sample.coordinate.longitude)
-            let value = LocationFix(coordinate: coord, accuracy: sample.horizontalAccuracy, timestamp: sample.timestamp)
-            tracking.receive(value, at: now)
-            pathRecording.receive(value, at: now)
-            directionTracking.receiveCourse(degrees: sample.course, accuracy: sample.courseAccuracy,
-                speed: sample.speed, speedAccuracy: sample.speedAccuracy,
-                positionAccuracy: sample.horizontalAccuracy, timestamp: sample.timestamp, at: now)
+            if !lightweight {
+                let value = LocationFix(coordinate: coord, accuracy: sample.horizontalAccuracy, timestamp: sample.timestamp)
+                tracking.receive(value, at: now)
+                pathRecording.receive(value, at: now)
+                directionTracking.receiveCourse(degrees: sample.course, accuracy: sample.courseAccuracy,
+                    speed: sample.speed, speedAccuracy: sample.speedAccuracy,
+                    positionAccuracy: sample.horizontalAccuracy, timestamp: sample.timestamp, at: now)
+            }
             if isShiftTracking {
                 shiftSamples.send(ShiftLocationSample(
                     coordinate: coord,
@@ -223,7 +250,9 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
                 ))
             }
         }
-        refreshFreshness(at: now)
+        if !lightweight {
+            refreshFreshness(at: now)
+        }
     }
     func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
         guard requested, updating else { return }

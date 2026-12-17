@@ -64,6 +64,22 @@ struct MultiPackageReviewCard: View {
                 }
             }
 
+            // Auto-detection / dwell evidence banner (1-photo vs. multi-photo signals)
+            if let reason = item.detectionReason, !reason.isEmpty, item.detectionMethod != .driverConfirmed {
+                let style = detectionStyle(for: item.detectionMethod)
+                HStack(spacing: 6) {
+                    Image(systemName: style.icon)
+                        .foregroundStyle(style.color)
+                    Text(reason)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(style.color)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(style.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            }
+
             // Recipient name intelligence banner
             if item.hasDistinctRecipientNames {
                 HStack(spacing: 6) {
@@ -89,8 +105,8 @@ struct MultiPackageReviewCard: View {
                 .padding(.vertical, 5)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-            } else {
-                Text("No recipient name column in this CSV — compare barcodes, scan times & raw address below.")
+            } else if item.detectionReason == nil {
+                Text("No recipient name in CSV — 1 photo = 1 Paid, separate photos = Multi-Paid.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -161,7 +177,7 @@ struct MultiPackageReviewCard: View {
             // 1-tap Paid / Multi-Paid / Unpaid decision bar
             HStack(spacing: 8) {
                 decisionButton(
-                    title: "1 Paid",
+                    title: "1 Paid (1 Pic)",
                     active: item.resolution == .singlePaidStop,
                     tint: .teal
                 ) {
@@ -170,7 +186,7 @@ struct MultiPackageReviewCard: View {
 
                 let multiCount = max(2, item.paidStopCount)
                 decisionButton(
-                    title: item.resolution == .multiPaidStops ? "\(multiCount) Paid" : "Multi (\(min(item.packageCount, max(2, item.distinctRecipientNames.count))))",
+                    title: item.resolution == .multiPaidStops ? "\(multiCount) Paid" : "\(min(item.packageCount, max(2, item.distinctRecipientNames.count))) Paid (Multi)",
                     active: item.resolution == .multiPaidStops,
                     tint: .green
                 ) {
@@ -215,13 +231,26 @@ struct MultiPackageReviewCard: View {
         .padding(.vertical, 4)
     }
 
-    private var gpsBadgeText: String {
-        if let at = item.gpsVerifiedAt {
-            let t = Self.timeFormatter.string(from: at)
-            if let d = item.gpsDistanceM { return "\(t) · \(Int(d.rounded()))m" }
-            return t
+    private func detectionStyle(for method: MultiPackageDetectionMethod?) -> (icon: String, color: Color) {
+        switch method {
+        case .deliveryTimestampGap: return ("camera.on.rectangle.fill", .green)
+        case .singleBatchDelivery: return ("photo.fill", .teal)
+        case .distinctStopNumbers: return ("list.number", .green)
+        case .distinctRecipientNames: return ("person.2.fill", .green)
+        case .separateGPSVisits: return ("location.fill.viewfinder", .green)
+        case .longDwellHint: return ("clock.badge.questionmark", .orange)
+        case .driverConfirmed: return ("checkmark.seal.fill", .teal)
+        case .none: return ("sparkles", .orange)
         }
-        return "GPS"
+    }
+
+    private var gpsBadgeText: String {
+        var parts: [String] = []
+        if let at = item.gpsVerifiedAt { parts.append(Self.timeFormatter.string(from: at)) }
+        if let d = item.gpsDistanceM { parts.append("\(Int(d.rounded()))m") }
+        if let dwell = item.gpsDwellSeconds, dwell >= 4 { parts.append("\(Int(dwell.rounded()))s") }
+        if let visits = item.gpsVisitCount, visits >= 2 { parts.append("\(visits) visits") }
+        return parts.isEmpty ? "GPS" : parts.joined(separator: " · ")
     }
 
     private func eventColor(_ raw: String) -> Color {

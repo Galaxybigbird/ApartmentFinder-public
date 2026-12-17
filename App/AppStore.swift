@@ -879,6 +879,7 @@ final class AppStore: ObservableObject {
                         } else if var reviews = backup.deliveryLog[idx].multiPackageReviews {
                             let sessionByID = Dictionary(session.nonApartmentMultiPackageReviews.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                             var changed = false
+                            var paidDelta = 0
                             for rIdx in reviews.indices {
                                 guard let src = sessionByID[reviews[rIdx].id] else { continue }
                                 if src.gpsVerified && !reviews[rIdx].gpsVerified {
@@ -893,8 +894,39 @@ final class AppStore: ObservableObject {
                                     reviews[rIdx].gpsDistanceM = dist
                                     changed = true
                                 }
+                                if let dwell = src.gpsDwellSeconds, (reviews[rIdx].gpsDwellSeconds == nil || dwell > reviews[rIdx].gpsDwellSeconds!) {
+                                    reviews[rIdx].gpsDwellSeconds = dwell
+                                    changed = true
+                                }
+                                if let visits = src.gpsVisitCount, (reviews[rIdx].gpsVisitCount == nil || visits > reviews[rIdx].gpsVisitCount!) {
+                                    reviews[rIdx].gpsVisitCount = visits
+                                    changed = true
+                                }
+                                // Propagate background GPS separate-visit auto-detection or long-dwell hint cleanly.
+                                if reviews[rIdx].resolution == .pendingReview && reviews[rIdx].detectionMethod != .driverConfirmed {
+                                    if src.detectionMethod == .separateGPSVisits && src.resolution == .multiPaidStops {
+                                        let oldPaid = reviews[rIdx].paidStopCount
+                                        let newPaid = min(max(2, src.paidStopCount), reviews[rIdx].packageCount)
+                                        reviews[rIdx].resolution = .multiPaidStops
+                                        reviews[rIdx].paidStopCount = newPaid
+                                        reviews[rIdx].detectionMethod = .separateGPSVisits
+                                        reviews[rIdx].detectionReason = src.detectionReason
+                                        paidDelta += (newPaid - oldPaid)
+                                        changed = true
+                                    } else if src.detectionMethod == .longDwellHint && reviews[rIdx].detectionMethod == nil {
+                                        reviews[rIdx].detectionMethod = .longDwellHint
+                                        reviews[rIdx].detectionReason = src.detectionReason
+                                        changed = true
+                                    }
+                                }
                             }
-                            if changed { backup.deliveryLog[idx].multiPackageReviews = reviews }
+                            if changed {
+                                backup.deliveryLog[idx].multiPackageReviews = reviews
+                                if paidDelta != 0 {
+                                    backup.deliveryLog[idx].deliveredStops = max(0, backup.deliveryLog[idx].deliveredStops + paidDelta)
+                                    backup.deliveryLog[idx].updatedAt = Date()
+                                }
+                            }
                         }
                     } else if stats.verifiedPaidStops > 0 {
                         let record = session.toDeliveryDayRecord()

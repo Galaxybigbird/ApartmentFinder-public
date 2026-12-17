@@ -141,7 +141,12 @@ public struct DeliveryDayRecord: Codable, Identifiable, Equatable, Hashable, Sen
     }
 
     /// Updates a non-apartment multi-package review item and adjusts `deliveredStops` by the exact delta.
-    public mutating func resolveMultiPackageReview(id: String, resolution: MultiPackageResolution, paidStopCount: Int? = nil) {
+    public mutating func resolveMultiPackageReview(
+        id: String,
+        resolution: MultiPackageResolution,
+        paidStopCount: Int? = nil,
+        method: MultiPackageDetectionMethod = .driverConfirmed
+    ) {
         guard var list = multiPackageReviews, let idx = list.firstIndex(where: { $0.id == id }) else { return }
         let oldPaid = list[idx].paidStopCount
         let maxPkgs = list[idx].packageCount
@@ -152,6 +157,12 @@ public struct DeliveryDayRecord: Codable, Identifiable, Equatable, Hashable, Sen
         case .unpaid: list[idx].paidStopCount = 0
         case .pendingReview:
             if let paidStopCount { list[idx].paidStopCount = min(max(0, paidStopCount), maxPkgs) }
+        }
+        if resolution != .pendingReview {
+            list[idx].detectionMethod = method
+            if method == .driverConfirmed {
+                list[idx].detectionReason = "Confirmed by driver"
+            }
         }
         let delta = list[idx].paidStopCount - oldPaid
         deliveredStops = max(0, deliveredStops + delta)
@@ -423,10 +434,10 @@ public enum DeliveryPayLog {
             )
         }
 
-        // If distinct recipient names were detected on any non-apartment multi-package house,
-        // include those auto-detected extra stops cleanly (only when they shared a Seq No).
+        // Include any auto-detected extra multi-paid stops (e.g. separate delivery timestamps, distinct
+        // recipient names, or distinct stop numbers sharing a Seq No) without double counting.
         var adjustedCountedStops = countedStops
-        for review in nonAptReviews where review.hasDistinctRecipientNames {
+        for review in nonAptReviews where review.resolution == .multiPaidStops || review.hasDistinctRecipientNames {
             let baseUnique = ManifestEventSummary.uniqueStopCount(in: nonAptByAddr[review.id] ?? [])
             if review.paidStopCount > baseUnique {
                 adjustedCountedStops += (review.paidStopCount - baseUnique)
@@ -493,12 +504,25 @@ public enum DeliveryPayLog {
                         updated.gpsVerified = updated.gpsVerified || saved.gpsVerified
                         updated.gpsVerifiedAt = updated.gpsVerifiedAt ?? saved.gpsVerifiedAt
                         updated.gpsDistanceM = updated.gpsDistanceM ?? saved.gpsDistanceM
+                        if let savedDwell = saved.gpsDwellSeconds {
+                            updated.gpsDwellSeconds = max(updated.gpsDwellSeconds ?? 0, savedDwell)
+                        }
+                        if let savedVisits = saved.gpsVisitCount {
+                            updated.gpsVisitCount = max(updated.gpsVisitCount ?? 0, savedVisits)
+                        }
                         if updated.notes.isEmpty { updated.notes = saved.notes }
-                        if item.resolution == .pendingReview && saved.resolution != .pendingReview {
+                        let driverConfirmedPrior = saved.detectionMethod == .driverConfirmed
+                        let shouldPreservePrior = driverConfirmedPrior || (item.resolution == .pendingReview && saved.resolution != .pendingReview)
+                        if shouldPreservePrior {
                             updated.resolution = saved.resolution
                             let clamped = min(max(0, saved.paidStopCount), updated.packageCount)
                             delta += (clamped - updated.paidStopCount)
                             updated.paidStopCount = clamped
+                            updated.detectionMethod = saved.detectionMethod
+                            updated.detectionReason = saved.detectionReason
+                        } else if updated.detectionMethod == nil, saved.detectionMethod == .longDwellHint {
+                            updated.detectionMethod = saved.detectionMethod
+                            updated.detectionReason = saved.detectionReason
                         }
                         return updated
                     }

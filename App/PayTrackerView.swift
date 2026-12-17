@@ -78,45 +78,48 @@ struct PayTrackerView: View {
     private func liveShiftSection(_ session: ShiftTrackingSession) -> some View {
         let stats = session.accounting
         let rate = settings.ratePerStop
+        let allDone = stats.totalStops > 0 && stats.unverifiedStops == 0
         Section {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center, spacing: 10) {
-                    Image(systemName: shiftTracker.isTracking ? "location.fill.viewfinder" : "location.viewfinder")
+                    Image(systemName: allDone ? "checkmark.seal.fill" : (shiftTracker.isTracking ? "location.fill.viewfinder" : "location.viewfinder"))
                         .font(.title2)
-                        .foregroundStyle(shiftTracker.isTracking ? Color.green : Color.teal)
+                        .foregroundStyle(allDone ? Color.green : (shiftTracker.isTracking ? Color.green : Color.secondary))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(shiftTracker.isTracking ? "Background Shift GPS Active" : "Background Shift GPS Off")
+                        Text(allDone
+                             ? "All Shift Stops Verified"
+                             : (shiftTracker.isTracking ? "Auto Tracking Active" : "Auto Tracking Paused"))
                             .font(.headline)
-                            .foregroundStyle(shiftTracker.isTracking ? Color.green : Color.primary)
-                        Text(shiftTracker.isTracking
-                             ? "Auto-verifying stops as you deliver in other apps"
-                             : "Map & verify each manifest stop in the background as paid")
+                            .foregroundStyle(allDone || shiftTracker.isTracking ? Color.green : Color.primary)
+                        Text(allDone
+                             ? "Background GPS auto-stopped to save battery"
+                             : (shiftTracker.isTracking
+                                ? "Lightweight background GPS & mapping running automatically"
+                                : "Resume to map & verify stops automatically in the background"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    if !allDone {
+                        Button {
+                            shiftTracker.setTracking(!shiftTracker.isTracking)
+                        } label: {
+                            Text(shiftTracker.isTracking ? "Pause" : "Resume")
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(shiftTracker.isTracking ? Color.secondary.opacity(0.18) : Color.green, in: Capsule())
+                                .foregroundStyle(shiftTracker.isTracking ? Color.primary : Color.black)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("payTracker.shiftGpsToggle")
+                    }
                 }
-
-                Button {
-                    shiftTracker.setTracking(!shiftTracker.isTracking)
-                } label: {
-                    Label(
-                        shiftTracker.isTracking ? "Stop Background Shift GPS" : "Start Background Shift GPS",
-                        systemImage: shiftTracker.isTracking ? "stop.circle.fill" : "play.circle.fill"
-                    )
-                    .font(.subheadline.weight(.bold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(shiftTracker.isTracking ? Color.red.opacity(0.18) : Color.green, in: RoundedRectangle(cornerRadius: 12))
-                    .foregroundStyle(shiftTracker.isTracking ? Color.red : Color.black)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("payTracker.shiftGpsToggle")
 
                 if shiftTracker.isTracking && location.authorizationStatus == .authorizedWhenInUse {
                     HStack(spacing: 8) {
                         Image(systemName: "info.circle.fill").foregroundStyle(.orange)
-                        Text("Tip: Set Location to \"Always\" in iPhone Settings for uninterrupted full-shift background tracking.")
+                        Text("Tip: Set Location to \"Always\" in iPhone Settings for silent, full-shift background tracking.")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -142,7 +145,7 @@ struct PayTrackerView: View {
                 }
 
                 HStack(spacing: 8) {
-                    Text("GPS verified: \(stats.gpsVerifiedStops) · Mapped: \(stats.mappedStops)/\(stats.totalStops)")
+                    Text("GPS: \(stats.gpsVerifiedStops) · Mapped: \(stats.mappedStops)/\(stats.totalStops)")
                         .font(.caption2)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
@@ -161,6 +164,21 @@ struct PayTrackerView: View {
                         }
                         .font(.caption2.weight(.semibold))
                     }
+                    Button {
+                        shiftTracker.setMultiPackageAlertsEnabled(!shiftTracker.multiPackageAlertsEnabled)
+                    } label: {
+                        Label(
+                            shiftTracker.multiPackageAlertsEnabled ? "Alerts On" : "Alerts Off",
+                            systemImage: shiftTracker.multiPackageAlertsEnabled ? "bell.badge.fill" : "bell.slash"
+                        )
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background((shiftTracker.multiPackageAlertsEnabled ? Color.teal : Color.secondary).opacity(0.16), in: Capsule())
+                        .foregroundStyle(shiftTracker.multiPackageAlertsEnabled ? Color.teal : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("payTracker.multiPkgAlerts")
                 }
 
                 if let last = shiftTracker.lastVerifiedSummary {
@@ -242,7 +260,7 @@ struct PayTrackerView: View {
                 }
 
                 if !reviewed.isEmpty {
-                    DisclosureGroup("Reviewed houses (\(reviewed.count) · \(singleCount) single · \(multiCount) multi-paid)") {
+                    DisclosureGroup("Auto-detected & reviewed houses (\(reviewed.count) · \(singleCount) single · \(multiCount) multi-paid)") {
                         ForEach(reviewed) { item in
                             MultiPackageReviewCard(item: item, ratePerStop: settings.ratePerStop) { resolution, count in
                                 shiftTracker.resolveMultiPackageReview(id: item.id, resolution: resolution, paidStopCount: count)
@@ -262,7 +280,7 @@ struct PayTrackerView: View {
                     }
                 }
             } footer: {
-                Text("Only non-apartment addresses with 2+ packages appear here so you can decide what counts as 1 paid stop vs. multi-paid stops (different recipients) vs. unpaid.")
+                Text("Auto-detects 1-photo vs. multi-photo stops from delivery timestamps, stop #s, recipient names, and separate GPS visits — plus sends a 1-tap banner right after delivering ambiguous multi-package houses.")
             }
         }
     }

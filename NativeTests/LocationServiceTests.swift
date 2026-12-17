@@ -252,6 +252,35 @@ final class LocationServiceTests: XCTestCase {
         XCTAssertFalse(manager.allowsBackgroundLocationUpdates)
         XCTAssertEqual(manager.stops, 1)
     }
+
+    func testShiftTrackingUsesLightweightPowerProfileAndUpgradesForActiveMaps() {
+        let manager = TestLocationManager()
+        manager.authorizationStatus = .authorizedAlways
+        let service = LocationService(manager: manager)
+
+        service.setShiftTracking(true)
+        XCTAssertEqual(manager.desiredAccuracy, kCLLocationAccuracyNearestTenMeters)
+        XCTAssertEqual(manager.distanceFilter, 8)
+        XCTAssertEqual(manager.activityType, .other)
+        XCTAssertTrue(manager.allowsBackgroundLocationUpdates)
+        XCTAssertFalse(manager.showsBackgroundLocationIndicator)
+
+        // Opening an active map upgrades dynamically to BestForNavigation with no distance filter.
+        let mapOwner = UUID()
+        service.setMapVisible(mapOwner, visible: true, foreground: true)
+        XCTAssertEqual(manager.desiredAccuracy, kCLLocationAccuracyBestForNavigation)
+        XCTAssertEqual(manager.distanceFilter, kCLDistanceFilterNone)
+        XCTAssertEqual(manager.activityType, .otherNavigation)
+
+        // Closing the map drops seamlessly back to lightweight shift tracking without stopping GPS.
+        service.setMapVisible(mapOwner, visible: false, foreground: true)
+        XCTAssertEqual(manager.desiredAccuracy, kCLLocationAccuracyNearestTenMeters)
+        XCTAssertEqual(manager.distanceFilter, 8)
+        XCTAssertEqual(manager.stops, 0)
+
+        service.setShiftTracking(false)
+        XCTAssertEqual(manager.stops, 1)
+    }
 }
 
 private final class TestLocationManager: LocationManaging {

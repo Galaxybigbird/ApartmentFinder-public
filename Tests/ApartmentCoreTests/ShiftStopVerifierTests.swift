@@ -180,4 +180,123 @@ final class ShiftStopVerifierTests: XCTestCase {
         XCTAssertEqual(reloaded.activeShiftSession?.accounting, stats)
         XCTAssertEqual(reloaded.deliveryLog.first?.multiPackageReviews?.count, 3)
     }
+
+    func testDeliveryTimestampClusteringDetectsSinglePhotoBatchVsMultiPhotoStops() throws {
+        let csv = baseHeader + """
+        A1,Delivered,14:05:10,,1,100 OnePhoto Ln
+        A2,Delivered,14:05:11,,1,100 OnePhoto Ln
+        B1,Delivered,14:10:05,,2,200 TwoPhoto Way
+        B2,Delivered,14:10:38,,2,200 TwoPhoto Way
+        C1,Delivered,14:20:00,,3,300 ThreePkgTwoPhoto Ct
+        C2,Delivered,14:20:02,,3,300 ThreePkgTwoPhoto Ct
+        C3,Delivered,14:20:36,,3,300 ThreePkgTwoPhoto Ct
+        D1,Delivered,12/16/2026 2:30 PM,,4,400 MinuteGap Dr
+        D2,Delivered,12/16/2026 2:33 PM,,4,400 MinuteGap Dr
+        E1,Delivered,14:40,,5,500 CoarseMinute St
+        E2,Delivered,14:40,,5,500 CoarseMinute St
+        """
+        let doc = ManifestDocument(name: "2026-12-16.csv", result: try RouteCSV.parse(csv))
+        let plan = ApartmentRoutePlan.make(stops: doc.result.stops, communities: [])
+        var record = DeliveryPayLog.makeRecord(from: doc, apartmentPlan: plan)
+
+        let reviews = try XCTUnwrap(record.multiPackageReviews)
+        XCTAssertEqual(reviews.count, 5)
+
+        let onePhoto = try XCTUnwrap(reviews.first { $0.address == "100 OnePhoto Ln" })
+        XCTAssertEqual(onePhoto.resolution, .singlePaidStop)
+        XCTAssertEqual(onePhoto.paidStopCount, 1)
+        XCTAssertEqual(onePhoto.detectionMethod, .singleBatchDelivery)
+
+        let twoPhoto = try XCTUnwrap(reviews.first { $0.address == "200 TwoPhoto Way" })
+        XCTAssertEqual(twoPhoto.resolution, .multiPaidStops)
+        XCTAssertEqual(twoPhoto.paidStopCount, 2)
+        XCTAssertEqual(twoPhoto.detectionMethod, .deliveryTimestampGap)
+
+        let threePkgTwoPhoto = try XCTUnwrap(reviews.first { $0.address == "300 ThreePkgTwoPhoto Ct" })
+        XCTAssertEqual(threePkgTwoPhoto.resolution, .multiPaidStops)
+        XCTAssertEqual(threePkgTwoPhoto.paidStopCount, 2) // 2 photo clusters, not 3!
+        XCTAssertEqual(threePkgTwoPhoto.detectionMethod, .deliveryTimestampGap)
+
+        let minuteGap = try XCTUnwrap(reviews.first { $0.address == "400 MinuteGap Dr" })
+        XCTAssertEqual(minuteGap.resolution, .multiPaidStops)
+        XCTAssertEqual(minuteGap.paidStopCount, 2)
+        XCTAssertEqual(minuteGap.detectionMethod, .deliveryTimestampGap)
+
+        let coarse = try XCTUnwrap(reviews.first { $0.address == "500 CoarseMinute St" })
+        XCTAssertEqual(coarse.resolution, .pendingReview)
+        XCTAssertEqual(coarse.paidStopCount, 1)
+
+        // Paid stops: 1 (OnePhoto) + 2 (TwoPhoto) + 2 (ThreePkgTwoPhoto) + 2 (MinuteGap) + 1 (CoarseMinute) = 8!
+        XCTAssertEqual(record.deliveredStops, 8)
+
+        // Driver explicitly overrides TwoPhoto to 1 Paid -> must stick across re-import!
+        record.resolveMultiPackageReview(id: twoPhoto.id, resolution: .singlePaidStop, paidStopCount: 1)
+        XCTAssertEqual(record.deliveredStops, 7)
+
+        let fresh = DeliveryPayLog.makeRecord(from: doc, apartmentPlan: plan)
+        let merged = DeliveryPayLog.upserting([fresh], into: [record])
+        XCTAssertEqual(merged[0].deliveredStops, 7)
+        XCTAssertEqual(merged[0].multiPackageReviews?.first { $0.id == twoPhoto.id }?.resolution, .singlePaidStop)
+        XCTAssertEqual(merged[0].multiPackageReviews?.first { $0.id == twoPhoto.id }?.detectionMethod, .driverConfirmed)
+    }
+
+    func testLightweightDepartureAnchoredDwellAndLongDwellAndMultiVisitDetection() throws {
+        let csv = baseHeader + """
+        P1,Loaded,08:00,,1,100 DepartureHouse Rd
+        P2,Loaded,08:01,,2,200 DriveByFast Rd
+        P3,Loaded,08:02,,3,300 MultiPkgDwell Dr
+        P4,Loaded,08:02,,3,300 MultiPkgDwell Dr
+        """
+        let parsed = try RouteCSV.parse(csv)
+        let plan = ApartmentRoutePlan.make(stops: parsed.stops, communities: [])
+        var session = ShiftTrackingSession.make(manifestID: "m-lw", manifestName: "2026-12-16.csv", stops: parsed.stops, apartmentPlan: plan)
+
+        let depCoord = Coordinate(latitude: 36.0700, longitude: -115.2600)
+        let driveCoord = Coordinate(latitude: 36.0750, longitude: -115.2600)
+        let multiCoord = Coordinate(latitude: 36.0800, longitude: -115.2600)
+        _ = session.assignCoordinate(depCoord, precision: .houseAddress, forStopIDs: [session.stops[0].id])
+        _ = session.assignCoordinate(driveCoord, precision: .houseAddress, forStopIDs: [session.stops[1].id])
+        _ = session.assignCoordinate(multiCoord, precision: .houseAddress, forStopIDs: [session.stops[2].id])
+
+        let t0 = Date(timeIntervalSince1970: 1_797_400_000)
+
+        // 1. Lightweight distance-filtered GPS: 1 fix on arrival at stop 1, 0 fixes while parked for 22s,
+        //    next fix fires 50m down the road at t=26s -> verified via departure-anchored dwell!
+        let arrivedDep = Coordinate(latitude: 36.0701, longitude: -115.2600) // ~11m away
+        let departedDep = Coordinate(latitude: 36.07055, longitude: -115.2600) // ~61m away (~50m moved)
+        XCTAssertTrue(session.processLocationSample(.init(coordinate: arrivedDep, accuracy: 10, speed: 1.5, timestamp: t0)).isEmpty)
+        let depHit = session.processLocationSample(.init(coordinate: departedDep, accuracy: 10, speed: 9.0, timestamp: t0.addingTimeInterval(26)))
+        XCTAssertEqual(depHit, [session.stops[0].id])
+        XCTAssertEqual(session.stops[0].verification, .gpsVerified)
+
+        // 2. Fast drive-by past stop 2 (50m in 3.5s) -> MUST remain unverified!
+        let passNear = Coordinate(latitude: 36.0751, longitude: -115.2600)
+        let passFar = Coordinate(latitude: 36.07555, longitude: -115.2600)
+        _ = session.processLocationSample(.init(coordinate: passNear, accuracy: 10, speed: 14.0, timestamp: t0.addingTimeInterval(60)))
+        _ = session.processLocationSample(.init(coordinate: passFar, accuracy: 10, speed: 14.0, timestamp: t0.addingTimeInterval(63.5)))
+        XCTAssertEqual(session.stops[1].verification, .unverified)
+
+        // 3. Long doorstep dwell (55s) at multi-package house 3 -> verified, prompts pending review, attaches longDwellHint!
+        let atMulti = Coordinate(latitude: 36.08005, longitude: -115.2600)
+        _ = session.processLocationSample(.init(coordinate: atMulti, accuracy: 8, speed: 0.5, timestamp: t0.addingTimeInterval(100)))
+        let multiHit = session.processLocationSample(.init(coordinate: atMulti, accuracy: 8, speed: 0.2, timestamp: t0.addingTimeInterval(114)))
+        XCTAssertEqual(multiHit, [session.stops[2].id])
+        XCTAssertEqual(session.pendingMultiPackageReviews(forStopIDs: multiHit).count, 1)
+
+        // Driver stays until t=155s (55s total dwell -> exceeds 45s threshold for 2 pkgs).
+        _ = session.processLocationSample(.init(coordinate: atMulti, accuracy: 8, speed: 0.1, timestamp: t0.addingTimeInterval(155)))
+        XCTAssertEqual(session.nonApartmentMultiPackageReviews[0].detectionMethod, .longDwellHint)
+        XCTAssertGreaterThanOrEqual(session.nonApartmentMultiPackageReviews[0].gpsDwellSeconds ?? 0, 50)
+
+        // 4. Driver leaves >100m away, then comes back later for a 2nd visit (12s dwell) -> auto-detected separateGPSVisits!
+        let away = Coordinate(latitude: 36.0815, longitude: -115.2600) // ~167m north
+        _ = session.processLocationSample(.init(coordinate: away, accuracy: 10, speed: 10, timestamp: t0.addingTimeInterval(200)))
+        _ = session.processLocationSample(.init(coordinate: atMulti, accuracy: 8, speed: 0.4, timestamp: t0.addingTimeInterval(400)))
+        _ = session.processLocationSample(.init(coordinate: atMulti, accuracy: 8, speed: 0.1, timestamp: t0.addingTimeInterval(412)))
+
+        XCTAssertEqual(session.nonApartmentMultiPackageReviews[0].gpsVisitCount, 2)
+        XCTAssertEqual(session.nonApartmentMultiPackageReviews[0].resolution, .multiPaidStops)
+        XCTAssertEqual(session.nonApartmentMultiPackageReviews[0].paidStopCount, 2)
+        XCTAssertEqual(session.nonApartmentMultiPackageReviews[0].detectionMethod, .separateGPSVisits)
+    }
 }

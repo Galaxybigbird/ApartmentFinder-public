@@ -3,15 +3,20 @@ import Combine
 import CoreLocation
 import ApartmentCore
 
-/// Coordinates background GPS stop verification, local address geocoding, retroactive dwell matching,
-/// and non-apartment multi-package review persistence for the active shift.
+/// Coordinates automatic lightweight background GPS stop verification, local address geocoding,
+/// retroactive dwell matching, multi-package interactive alerts, and pay log sync for the active shift.
 @MainActor
 final class ShiftTrackingCoordinator: ObservableObject {
     @Published private(set) var isTracking = false
+    @Published private(set) var autoTrackingEnabled: Bool
+    @Published private(set) var multiPackageAlertsEnabled: Bool
     @Published private(set) var isGeocoding = false
     @Published private(set) var geocodeCompleted = 0
     @Published private(set) var geocodeTotal = 0
     @Published private(set) var lastVerifiedSummary: String?
+
+    private static let autoTrackingKey = "shiftAutoTrackingEnabled_v1"
+    private static let alertsEnabledKey = "shiftMultiPkgAlertsEnabled_v1"
 
     private weak var store: AppStore?
     private weak var location: LocationService?
@@ -21,9 +26,35 @@ final class ShiftTrackingCoordinator: ObservableObject {
     private var lastPersistAt: Date = .distantPast
     private var boundManifestID: String?
 
+    private static var isAutomatedTestEnvironment: Bool {
+        let args = ProcessInfo.processInfo.arguments
+        let env = ProcessInfo.processInfo.environment
+        return args.contains("--uitesting") ||
+            env["XCTestConfigurationFilePath"] != nil ||
+            env["XCTestBundlePath"] != nil ||
+            NSClassFromString("XCTestCase") != nil
+    }
+
+    init() {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: Self.autoTrackingKey) == nil {
+            self.autoTrackingEnabled = true
+        } else {
+            self.autoTrackingEnabled = defaults.bool(forKey: Self.autoTrackingKey)
+        }
+        if defaults.object(forKey: Self.alertsEnabledKey) == nil {
+            self.multiPackageAlertsEnabled = true
+        } else {
+            self.multiPackageAlertsEnabled = defaults.bool(forKey: Self.alertsEnabledKey)
+        }
+    }
+
     func bind(store: AppStore, location: LocationService) {
         self.store = store
         self.location = location
+        ShiftNotificationService.shared.configure { [weak self] addressKey, resolution, paidCount in
+            self?.resolveMultiPackageReview(id: addressKey, resolution: resolution, paidStopCount: paidCount)
+        }
         if sampleCancellable == nil {
             sampleCancellable = location.shiftSampleUpdates
                 .receive(on: DispatchQueue.main)
@@ -31,16 +62,21 @@ final class ShiftTrackingCoordinator: ObservableObject {
                     self?.handleLocationSample(sample)
                 }
         }
-        syncWithActiveManifest(autoGeocode: isTracking)
+        syncWithActiveManifest(autoGeocode: true)
     }
 
-    /// Starts or stops background GPS shift verification.
+    /// Pauses or resumes automatic lightweight background GPS shift tracking.
     func setTracking(_ enabled: Bool) {
+        autoTrackingEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.autoTrackingKey)
         guard let location else { return }
         if enabled {
-            syncWithActiveManifest(autoGeocode: true)
             isTracking = true
             location.setShiftTracking(true)
+            syncWithActiveManifest(autoGeocode: true)
+            if multiPackageAlertsEnabled {
+                ShiftNotificationService.shared.requestAuthorizationIfNeeded()
+            }
         } else {
             isTracking = false
             location.setShiftTracking(false)
@@ -51,8 +87,39 @@ final class ShiftTrackingCoordinator: ObservableObject {
         }
     }
 
-    /// Ensures `store.personal.activeShiftSession` exists and is mapped for the current active manifest.
-    func syncWithActiveManifest(autoGeocode: Bool = false) {
+    /// Enables or disables Lock-Screen / banner 1-tap multi-package prompts during active shifts.
+    func setMultiPackageAlertsEnabled(_ enabled: Bool) {
+        multiPackageAlertsEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.alertsEnabledKey)
+        if enabled {
+            ShiftNotificationService.shared.requestAuthorizationIfNeeded()
+        }
+    }
+
+    /// Re-evaluates whether automatic lightweight background tracking should stay on or auto-stop
+    /// (for example when returning to the app on a new calendar day).
+    func refreshAutoTrackingState() {
+        guard let store, let location, let session = store.personal.activeShiftSession else {
+            if isTracking {
+                isTracking = false
+                location?.setShiftTracking(false)
+            }
+            return
+        }
+        let shouldRun = shouldAutoTrack(session: session)
+        if shouldRun && !isTracking {
+            isTracking = true
+            location.setShiftTracking(true)
+        } else if !shouldRun && isTracking {
+            isTracking = false
+            location.setShiftTracking(false)
+            persistSessionNow(syncMode: .backgroundGPS)
+        }
+    }
+
+    /// Ensures `store.personal.activeShiftSession` exists, maps coordinates automatically in the
+    /// background, and starts lightweight shift GPS automatically without requiring a manual button press.
+    func syncWithActiveManifest(autoGeocode: Bool = true) {
         guard let store else { return }
         guard !store.personal.stops.isEmpty,
               !store.isShowingSampleRoute,
@@ -61,6 +128,10 @@ final class ShiftTrackingCoordinator: ObservableObject {
             geocodeTask = nil
             isGeocoding = false
             boundManifestID = nil
+            if isTracking {
+                isTracking = false
+                location?.setShiftTracking(false)
+            }
             return
         }
 
@@ -86,7 +157,8 @@ final class ShiftTrackingCoordinator: ObservableObject {
                             id: item.id,
                             resolution: saved.resolution,
                             paidStopCount: saved.paidStopCount,
-                            notes: saved.notes
+                            notes: saved.notes,
+                            method: saved.detectionMethod ?? .driverConfirmed
                         )
                     }
                 }
@@ -98,12 +170,35 @@ final class ShiftTrackingCoordinator: ObservableObject {
         applyOfflineApartmentCoordinates(to: &session, using: store)
         store.setActiveShiftSession(session, persist: true, syncMode: .none)
 
-        if autoGeocode || isTracking {
-            startGeocodingUnmappedStops(for: manifest.id)
-        } else {
-            // Still apply any already-cached house coordinates instantly offline!
-            applyCachedHouseCoordinatesOnly(for: manifest.id)
+        // Automatically start (or auto-stop) lightweight background GPS for the active shift day.
+        let shouldRunGPS = shouldAutoTrack(session: session)
+        if shouldRunGPS {
+            if !isTracking {
+                isTracking = true
+                location?.setShiftTracking(true)
+            }
+            if multiPackageAlertsEnabled && session.accounting.pendingMultiPackageReviews > 0 {
+                ShiftNotificationService.shared.requestAuthorizationIfNeeded()
+            }
+        } else if isTracking {
+            isTracking = false
+            location?.setShiftTracking(false)
         }
+
+        // Apply cached house coordinates instantly offline, then quietly map any remaining houses in background.
+        applyCachedHouseCoordinatesOnly(for: manifest.id)
+        if !Self.isAutomatedTestEnvironment && (autoGeocode || shouldRunGPS) && session.stops.contains(where: { $0.coordinate == nil }) {
+            startGeocodingUnmappedStops(for: manifest.id)
+        }
+    }
+
+    private func shouldAutoTrack(session: ShiftTrackingSession, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        guard !Self.isAutomatedTestEnvironment, autoTrackingEnabled else { return false }
+        guard session.accounting.unverifiedStops > 0 else { return false }
+        guard let shiftDate = DeliveryPayLog.date(fromDayKey: session.dayKey, calendar: calendar) else { return false }
+        let todayStart = calendar.startOfDay(for: now)
+        let dayDiff = calendar.dateComponents([.day], from: shiftDate, to: todayStart).day ?? 99
+        return abs(dayDiff) <= 1
     }
 
     /// Manually triggers background geocoding for any unmapped house/business stops in the active shift.
@@ -143,16 +238,32 @@ final class ShiftTrackingCoordinator: ObservableObject {
 
     private func handleLocationSample(_ sample: ShiftLocationSample) {
         guard isTracking, let store, var session = store.personal.activeShiftSession else { return }
+        let previousReviews = session.nonApartmentMultiPackageReviews
         let newlyVerified = session.processLocationSample(sample)
+        let reviewsChanged = session.nonApartmentMultiPackageReviews != previousReviews
+
         if !newlyVerified.isEmpty {
             if let lastID = newlyVerified.last, let stop = session.stops.first(where: { $0.id == lastID }) {
                 lastVerifiedSummary = "Verified Stop \(stop.stopLabel) · \(stop.address)"
             }
+            if multiPackageAlertsEnabled {
+                for pending in session.pendingMultiPackageReviews(forStopIDs: newlyVerified) {
+                    ShiftNotificationService.shared.notifyPendingMultiPackageHouse(pending, manifestID: session.manifestID)
+                }
+            }
+            lastPersistAt = Date()
+            store.setActiveShiftSession(session, persist: true, syncMode: .backgroundGPS)
+            if session.accounting.unverifiedStops == 0 {
+                // Every stop on today's manifest has been verified — stop background GPS automatically!
+                isTracking = false
+                location?.setShiftTracking(false)
+            }
+        } else if reviewsChanged {
             lastPersistAt = Date()
             store.setActiveShiftSession(session, persist: true, syncMode: .backgroundGPS)
         } else {
             let now = Date()
-            let shouldPersist = now.timeIntervalSince(lastPersistAt) >= 30
+            let shouldPersist = now.timeIntervalSince(lastPersistAt) >= 45
             if shouldPersist { lastPersistAt = now }
             store.setActiveShiftSession(session, persist: shouldPersist, syncMode: .none)
         }
@@ -251,6 +362,14 @@ final class ShiftTrackingCoordinator: ObservableObject {
                         let retroHits = current.assignCoordinate(coord, precision: .houseAddress, forStopIDs: req.stopIDs)
                         if let lastID = retroHits.last, let stop = current.stops.first(where: { $0.id == lastID }) {
                             self.lastVerifiedSummary = "Verified Stop \(stop.stopLabel) · \(stop.address)"
+                        }
+                        if self.multiPackageAlertsEnabled && !retroHits.isEmpty {
+                            let now = Date()
+                            for pending in current.pendingMultiPackageReviews(forStopIDs: retroHits) {
+                                if let at = pending.gpsVerifiedAt, now.timeIntervalSince(at) <= 180 {
+                                    ShiftNotificationService.shared.notifyPendingMultiPackageHouse(pending, manifestID: current.manifestID)
+                                }
+                            }
                         }
                         store.setActiveShiftSession(current, persist: !retroHits.isEmpty, syncMode: !retroHits.isEmpty ? .backgroundGPS : .none)
                     }

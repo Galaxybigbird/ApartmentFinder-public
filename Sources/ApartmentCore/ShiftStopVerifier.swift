@@ -71,6 +71,24 @@ public enum MultiPackageResolution: String, Codable, Equatable, Hashable, Sendab
     }
 }
 
+/// How a multi-package non-apartment address was classified (auto-detected vs. confirmed by driver).
+public enum MultiPackageDetectionMethod: String, Codable, Equatable, Hashable, Sendable {
+    /// Separate `Delivered` completion timestamps (`Last Event Time` >= 8s apart) -> multi-photo / multi-paid.
+    case deliveryTimestampGap
+    /// All packages delivered together in one batch timestamp (<= 5s apart) -> 1 photo / 1 paid stop.
+    case singleBatchDelivery
+    /// Multiple distinct stop numbers (`Seq No`) assigned by OnTrac at the same address.
+    case distinctStopNumbers
+    /// Multiple distinct recipient/contact names found in the manifest.
+    case distinctRecipientNames
+    /// Background GPS detected 2+ separate visits to this address.
+    case separateGPSVisits
+    /// Background GPS recorded long doorstep dwell suggesting multiple scan+photo cycles (review hint).
+    case longDwellHint
+    /// Manually confirmed by the driver (in-app or via interactive notification).
+    case driverConfirmed
+}
+
 /// A non-apartment street address receiving 2+ packages, surfaced in the Pay tab for review.
 public struct MultiPackageReviewItem: Identifiable, Codable, Equatable, Hashable, Sendable {
     /// Normalized street address key (`LocalSearch.addressKey(address)`).
@@ -86,6 +104,21 @@ public struct MultiPackageReviewItem: Identifiable, Codable, Equatable, Hashable
     public var gpsVerifiedAt: Date?
     public var gpsDistanceM: Double?
     public var notes: String
+    /// Optional auto-detection or confirmation source (nil on legacy saved backups).
+    public var detectionMethod: MultiPackageDetectionMethod?
+    /// Human-readable evidence summary (e.g. `"Auto: 2 separate deliveries (28s apart — multi-photo)"`).
+    public var detectionReason: String?
+    /// Measured doorstep dwell duration at this address during background GPS tracking.
+    public var gpsDwellSeconds: Double?
+    /// Number of separate background GPS visits recorded at this address.
+    public var gpsVisitCount: Int?
+
+    public struct AutoDetection: Equatable, Sendable {
+        public let resolution: MultiPackageResolution
+        public let paidStopCount: Int
+        public let method: MultiPackageDetectionMethod?
+        public let reason: String?
+    }
 
     public init(
         id: String,
@@ -93,35 +126,36 @@ public struct MultiPackageReviewItem: Identifiable, Codable, Equatable, Hashable
         address: String,
         isApartment: Bool = false,
         packages: [PackageItemDetail],
-        resolution: MultiPackageResolution = .pendingReview,
+        resolution: MultiPackageResolution? = nil,
         paidStopCount: Int? = nil,
         gpsVerified: Bool = false,
         gpsVerifiedAt: Date? = nil,
         gpsDistanceM: Double? = nil,
-        notes: String = ""
+        notes: String = "",
+        detectionMethod: MultiPackageDetectionMethod? = nil,
+        detectionReason: String? = nil,
+        gpsDwellSeconds: Double? = nil,
+        gpsVisitCount: Int? = nil
     ) {
         self.id = id
         self.stopLabels = stopLabels
         self.address = address
         self.isApartment = isApartment
         self.packages = packages
-        self.resolution = resolution
-        let distinctNames = Self.uniqueRecipientNames(in: packages)
-        let distinctSeqs = Set(packages.map(\.stopLabel)).count
-        let defaultCount: Int
-        if distinctNames.count >= 2 {
-            defaultCount = min(packages.count, distinctNames.count)
-        } else if distinctSeqs >= 2 {
-            defaultCount = min(packages.count, distinctSeqs)
-        } else {
-            defaultCount = 1
-        }
-        let chosen = paidStopCount ?? defaultCount
+
+        let auto = Self.detect(packages: packages, stopLabels: stopLabels)
+        let effectiveResolution = resolution ?? auto.resolution
+        self.resolution = effectiveResolution
+        let chosen = paidStopCount ?? auto.paidStopCount
         self.paidStopCount = min(max(0, chosen), max(1, packages.count))
         self.gpsVerified = gpsVerified
         self.gpsVerifiedAt = gpsVerifiedAt
         self.gpsDistanceM = gpsDistanceM
         self.notes = notes
+        self.detectionMethod = detectionMethod ?? (resolution == nil ? auto.method : nil)
+        self.detectionReason = detectionReason ?? (resolution == nil ? auto.reason : nil)
+        self.gpsDwellSeconds = gpsDwellSeconds
+        self.gpsVisitCount = gpsVisitCount
     }
 
     public var packageCount: Int { packages.count }
@@ -131,7 +165,221 @@ public struct MultiPackageReviewItem: Identifiable, Codable, Equatable, Hashable
     public var extraPaidStops: Int { max(0, paidStopCount - 1) }
 
     public var isValid: Bool {
-        !id.isEmpty && !address.isEmpty && packages.count >= 2 && paidStopCount >= 0 && paidStopCount <= packages.count
+        !id.isEmpty && !address.isEmpty && packages.count >= 2 && paidStopCount >= 0 && paidStopCount <= packages.count &&
+        (gpsDwellSeconds == nil || (gpsDwellSeconds!.isFinite && gpsDwellSeconds! >= 0)) &&
+        (gpsVisitCount == nil || gpsVisitCount! >= 0)
+    }
+
+    /// Analyzes manifest package metadata (delivery completion timestamps, recipient names, and stop numbers)
+    /// to automatically distinguish 1-photo batch drops from multi-photo / multi-paid stops.
+    public static func detect(packages: [PackageItemDetail], stopLabels: [String]) -> AutoDetection {
+        let pkgCount = max(1, packages.count)
+        let distinctNames = uniqueRecipientNames(in: packages)
+        let allHaveSameSingleName = distinctNames.count == 1 && packages.allSatisfy {
+            !($0.recipientName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+        let baseStopNumbers = Set(packages.compactMap { label -> String? in
+            let trimmed = label.stopLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return String(trimmed.split(separator: ".").first ?? Substring(trimmed)).lowercased()
+        })
+
+        // 1. End-of-day `Delivered` timestamp clustering: directly distinguishes 1-photo batch vs. multi-photo deliveries!
+        let deliveredPkgs = packages.filter { ManifestEventKind.classify($0.lastEvent) == .delivered }
+        let parsedDeliveredTimes = deliveredPkgs.compactMap { parseEventTimeSeconds($0.lastEventTime) }
+        if deliveredPkgs.count >= 2 && parsedDeliveredTimes.count == deliveredPkgs.count {
+            let sortedTimes = parsedDeliveredTimes.sorted { $0.seconds < $1.seconds }
+            let allHaveSeconds = sortedTimes.allSatisfy(\.hasSeconds)
+
+            if allHaveSeconds {
+                // Separate deliveries >= 8 seconds apart indicate separate scan + photo + submit cycles.
+                var clusters = 1
+                var maxGap: Double = 0
+                var clusterAnchor = sortedTimes[0].seconds
+                for idx in 1..<sortedTimes.count {
+                    let gap = sortedTimes[idx].seconds - sortedTimes[idx - 1].seconds
+                    if gap >= 8 {
+                        clusters += 1
+                        maxGap = max(maxGap, gap)
+                        clusterAnchor = sortedTimes[idx].seconds
+                    } else if sortedTimes[idx].seconds - clusterAnchor >= 12 {
+                        clusters += 1
+                        maxGap = max(maxGap, sortedTimes[idx].seconds - clusterAnchor)
+                        clusterAnchor = sortedTimes[idx].seconds
+                    }
+                }
+                let totalSpan = sortedTimes.last!.seconds - sortedTimes.first!.seconds
+                if clusters >= 2 {
+                    let count = min(pkgCount, clusters)
+                    let gapText = formatDuration(maxGap)
+                    return AutoDetection(
+                        resolution: .multiPaidStops,
+                        paidStopCount: count,
+                        method: .deliveryTimestampGap,
+                        reason: "Auto: \(count) separate deliveries (\(gapText) apart — multi-photo)"
+                    )
+                } else if totalSpan <= 5 && distinctNames.count <= 1 && baseStopNumbers.count <= 1 {
+                    return AutoDetection(
+                        resolution: .singlePaidStop,
+                        paidStopCount: 1,
+                        method: .singleBatchDelivery,
+                        reason: "Auto: 1 batch delivery (same timestamp — 1 photo)"
+                    )
+                } else if totalSpan > 5 && totalSpan < 8 {
+                    return AutoDetection(
+                        resolution: .pendingReview,
+                        paidStopCount: 1,
+                        method: nil,
+                        reason: "Delivered \(Int(totalSpan.rounded()))s apart — verify 1 photo vs. separate photos"
+                    )
+                }
+            } else {
+                // Minute-level timestamps only: >= 2 minutes apart is reliable proof of separate deliveries.
+                var clusters = 1
+                var maxGap: Double = 0
+                for idx in 1..<sortedTimes.count {
+                    let gap = sortedTimes[idx].seconds - sortedTimes[idx - 1].seconds
+                    if gap >= 120 {
+                        clusters += 1
+                        maxGap = max(maxGap, gap)
+                    }
+                }
+                let totalSpan = sortedTimes.last!.seconds - sortedTimes.first!.seconds
+                if clusters >= 2 {
+                    let count = min(pkgCount, clusters)
+                    return AutoDetection(
+                        resolution: .multiPaidStops,
+                        paidStopCount: count,
+                        method: .deliveryTimestampGap,
+                        reason: "Auto: \(count) separate deliveries (\(formatDuration(maxGap)) apart — multi-photo)"
+                    )
+                } else if totalSpan >= 60 {
+                    return AutoDetection(
+                        resolution: .pendingReview,
+                        paidStopCount: 1,
+                        method: nil,
+                        reason: "Delivered 1m apart — verify 1 photo vs. separate photos"
+                    )
+                }
+            }
+        }
+
+        // 2. Distinct recipient/contact names -> multi-paid stops.
+        if distinctNames.count >= 2 {
+            let count = min(pkgCount, distinctNames.count)
+            return AutoDetection(
+                resolution: .multiPaidStops,
+                paidStopCount: count,
+                method: .distinctRecipientNames,
+                reason: "Auto: \(count) recipient names (\(distinctNames.prefix(3).joined(separator: ", ")))"
+            )
+        }
+
+        // 3. Distinct integer Seq No stop numbers (e.g. Stops 42 & 43, not sub-stops 4 & 4.1) when not contradicted by a single identical name.
+        if baseStopNumbers.count >= 2 && !allHaveSameSingleName {
+            let count = min(pkgCount, baseStopNumbers.count)
+            let labelList = stopLabels.prefix(3).joined(separator: ", ")
+            return AutoDetection(
+                resolution: .multiPaidStops,
+                paidStopCount: count,
+                method: .distinctStopNumbers,
+                reason: "Auto: \(count) separate stop #s in manifest (Stops \(labelList))"
+            )
+        }
+
+        // 4. Otherwise pending review (background GPS dwell / interactive prompt or end-of-day timestamps will classify it).
+        let distinctExactSeqs = Set(packages.map(\.stopLabel)).count
+        let fallbackCount = (distinctExactSeqs >= 2 && !allHaveSameSingleName) ? min(pkgCount, distinctExactSeqs) : 1
+        return AutoDetection(
+            resolution: .pendingReview,
+            paidStopCount: fallbackCount,
+            method: nil,
+            reason: nil
+        )
+    }
+
+    /// Parses common OnTrac / courier `Last Event Time` strings into comparable seconds and precision metadata.
+    public static func parseEventTimeSeconds(_ raw: String?) -> (seconds: Double, hasSeconds: Bool)? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // 1. Full ISO8601 timestamp (with or without fractional seconds / timezone).
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = iso.date(from: trimmed) {
+            return (d.timeIntervalSince1970, true)
+        }
+        iso.formatOptions = [.withInternetDateTime]
+        if let d = iso.date(from: trimmed) {
+            return (d.timeIntervalSince1970, true)
+        }
+
+        // 2. Date + time or time-only regex: captures optional date (YYYY-MM-DD or MM/DD/YY[YY]) + HH:MM[:SS] [AM|PM].
+        let pattern = #"(?:(\d{4})[-/](\d{1,2})[-/](\d{1,2})[T\s]+|(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})[\s,]+)?(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*([AaPp][Mm])?"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) else {
+            return nil
+        }
+
+        func capture(_ index: Int) -> String? {
+            let r = match.range(at: index)
+            guard r.location != NSNotFound, let swiftRange = Range(r, in: trimmed) else { return nil }
+            return String(trimmed[swiftRange])
+        }
+
+        guard let rawHourStr = capture(7), let rawMinStr = capture(8),
+              var hour = Int(rawHourStr), let minute = Int(rawMinStr),
+              (0...23).contains(hour), (0...59).contains(minute) else {
+            return nil
+        }
+
+        let secStr = capture(9)
+        let hasSeconds = secStr != nil
+        let second = secStr.flatMap(Int.init) ?? 0
+        guard (0...59).contains(second) else { return nil }
+
+        if let ampm = capture(10)?.uppercased() {
+            guard (1...12).contains(hour) else { return nil }
+            if ampm == "AM" {
+                if hour == 12 { hour = 0 }
+            } else if ampm == "PM" {
+                if hour != 12 { hour += 12 }
+            }
+        }
+
+        var dayOffsetSeconds: Double = 0
+        if let yStr = capture(1), let mStr = capture(2), let dStr = capture(3),
+           let y = Int(yStr), let m = Int(mStr), let d = Int(dStr) {
+            var comps = DateComponents()
+            comps.year = y; comps.month = m; comps.day = d
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = TimeZone(secondsFromGMT: 0)!
+            if let dayDate = cal.date(from: comps) {
+                dayOffsetSeconds = dayDate.timeIntervalSince1970
+            }
+        } else if let mStr = capture(4), let dStr = capture(5), let yStr = capture(6),
+                  let m = Int(mStr), let d = Int(dStr), var y = Int(yStr) {
+            if y < 100 { y += 2000 }
+            var comps = DateComponents()
+            comps.year = y; comps.month = m; comps.day = d
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = TimeZone(secondsFromGMT: 0)!
+            if let dayDate = cal.date(from: comps) {
+                dayOffsetSeconds = dayDate.timeIntervalSince1970
+            }
+        }
+
+        let timeSeconds = Double(hour * 3600 + minute * 60 + second)
+        return (dayOffsetSeconds + timeSeconds, hasSeconds)
+    }
+
+    private static func formatDuration(_ seconds: Double) -> String {
+        let rounded = max(1, Int(seconds.rounded()))
+        if rounded < 60 { return "\(rounded)s" }
+        let mins = rounded / 60
+        let rem = rounded % 60
+        return rem == 0 ? "\(mins)m" : "\(mins)m \(rem)s"
     }
 
     public static func uniqueRecipientNames(in packages: [PackageItemDetail]) -> [String] {
@@ -314,6 +562,9 @@ public struct ShiftTrackingSession: Codable, Equatable, Sendable {
     private var activeDwellByStopID: [String: Date] = [:]
     private var lastSample: ShiftLocationSample? = nil
     private var openBreadcrumb: ShiftDwellBreadcrumb? = nil
+    private var reviewActiveDwellStart: [String: Date] = [:]
+    private var departedReviewAddresses: Set<String> = []
+    private var reviewSecondVisitStart: [String: Date] = [:]
 
     private enum CodingKeys: String, CodingKey {
         case manifestID, manifestName, dayKey, startedAt, lastUpdatedAt, stops
@@ -455,6 +706,23 @@ public struct ShiftTrackingSession: Codable, Equatable, Sendable {
             let matchingTracked = trackedStops.filter { !$0.isApartment && $0.addressKey == addrKey }
             let gpsHit = matchingTracked.first { $0.verification == .gpsVerified }
             let prior = priorReviewByAddress[addrKey]
+            let priorDriverConfirmed = prior?.detectionMethod == .driverConfirmed
+            let keepPriorResolution = priorDriverConfirmed || (prior != nil && prior!.resolution != .pendingReview)
+            let auto = MultiPackageReviewItem.detect(packages: details, stopLabels: labels)
+            // Always prefer explicit driver decisions; otherwise let new end-of-day timestamp auto-detection
+            // upgrade a morning pending item cleanly!
+            let chosenResolution: MultiPackageResolution? = priorDriverConfirmed
+                ? prior?.resolution
+                : (auto.resolution != .pendingReview ? auto.resolution : (keepPriorResolution ? prior?.resolution : nil))
+            let chosenPaidCount: Int? = priorDriverConfirmed
+                ? prior?.paidStopCount
+                : (auto.resolution != .pendingReview ? auto.paidStopCount : (keepPriorResolution ? prior?.paidStopCount : nil))
+            let chosenMethod: MultiPackageDetectionMethod? = priorDriverConfirmed
+                ? .driverConfirmed
+                : (auto.method ?? prior?.detectionMethod)
+            let chosenReason: String? = priorDriverConfirmed
+                ? (prior?.detectionReason ?? "Confirmed by driver")
+                : (auto.reason ?? prior?.detectionReason)
 
             var item = MultiPackageReviewItem(
                 id: addrKey,
@@ -462,12 +730,16 @@ public struct ShiftTrackingSession: Codable, Equatable, Sendable {
                 address: first.address,
                 isApartment: false,
                 packages: details,
-                resolution: prior?.resolution ?? .pendingReview,
-                paidStopCount: prior?.paidStopCount,
+                resolution: chosenResolution,
+                paidStopCount: chosenPaidCount,
                 gpsVerified: (prior?.gpsVerified ?? false) || (gpsHit != nil),
                 gpsVerifiedAt: gpsHit?.verifiedAt ?? prior?.gpsVerifiedAt,
                 gpsDistanceM: gpsHit?.closestDistanceM ?? prior?.gpsDistanceM,
-                notes: prior?.notes ?? ""
+                notes: prior?.notes ?? "",
+                detectionMethod: chosenMethod,
+                detectionReason: chosenReason,
+                gpsDwellSeconds: prior?.gpsDwellSeconds ?? gpsHit?.dwellSeconds,
+                gpsVisitCount: prior?.gpsVisitCount ?? (gpsHit != nil ? 1 : nil)
             )
             // Keep paidStopCount clamped cleanly if package count changed on re-import.
             if item.resolution == .singlePaidStop { item.paidStopCount = 1 }
@@ -562,17 +834,73 @@ public struct ShiftTrackingSession: Codable, Equatable, Sendable {
                         if stops[idx].paidStopCount == 0 { stops[idx].paidStopCount = 1 }
                         activeDwellByStopID.removeValue(forKey: stops[idx].id)
                         newlyVerified.append(stops[idx].id)
-                        markReviewGPSVerified(addressKey: stops[idx].addressKey, at: sample.timestamp, distanceM: stops[idx].closestDistanceM ?? dist)
+                        markReviewGPSVerified(
+                            addressKey: stops[idx].addressKey,
+                            at: sample.timestamp,
+                            distanceM: stops[idx].closestDistanceM ?? dist,
+                            dwellSeconds: dwell,
+                            startedAt: start
+                        )
                     }
                 } else {
                     // Reset dwell clock if passing quickly.
                     activeDwellByStopID.removeValue(forKey: stops[idx].id)
                 }
-            } else if dist > thresholds.outerRadiusM + 25 {
-                activeDwellByStopID.removeValue(forKey: stops[idx].id)
+            } else {
+                // Departure-anchored dwell inference for lightweight distance-filtered background GPS:
+                // When the driver parks at a house (0 callbacks while stationary) and then drives away,
+                // infer stationary dwell at `previousSample` if `avgSpeed` is slow and drive time cannot explain `dt`.
+                if let prev = previousSample {
+                    let prevDist = Geometry.distance(prev.coordinate, coord)
+                    let dt = sample.timestamp.timeIntervalSince(prev.timestamp)
+                    let distMoved = Geometry.distance(prev.coordinate, sample.coordinate)
+                    let prevSlowEnough = prev.speed < 0 || prev.speed <= 9.0
+                    if prevDist <= thresholds.outerRadiusM && prevSlowEnough && dt >= 6 && dt <= 600 {
+                        let avgSpeed = distMoved / dt
+                        let inferredDwell = dt - (distMoved / 8.0)
+                        let metStandard = avgSpeed <= thresholds.maxSlowSpeedMPS && inferredDwell >= thresholds.dwellSeconds
+                        let metQuick = prevDist <= thresholds.quickDropRadiusM && avgSpeed <= 2.5 && inferredDwell >= thresholds.quickDropDwellSeconds
+                        if metStandard || metQuick {
+                            stops[idx].verification = .gpsVerified
+                            stops[idx].verifiedAt = prev.timestamp.addingTimeInterval(max(0, inferredDwell))
+                            stops[idx].closestDistanceM = min(stops[idx].closestDistanceM ?? prevDist, prevDist)
+                            stops[idx].dwellSeconds = max(stops[idx].dwellSeconds, inferredDwell)
+                            if stops[idx].paidStopCount == 0 { stops[idx].paidStopCount = 1 }
+                            activeDwellByStopID.removeValue(forKey: stops[idx].id)
+                            newlyVerified.append(stops[idx].id)
+                            markReviewGPSVerified(
+                                addressKey: stops[idx].addressKey,
+                                at: stops[idx].verifiedAt ?? sample.timestamp,
+                                distanceM: stops[idx].closestDistanceM ?? prevDist,
+                                dwellSeconds: inferredDwell,
+                                startedAt: prev.timestamp
+                            )
+                            continue
+                        }
+                    }
+                }
+                if dist > thresholds.outerRadiusM + 25 {
+                    activeDwellByStopID.removeValue(forKey: stops[idx].id)
+                }
             }
         }
+
+        // 3. Track ongoing doorstep dwell duration & separate return visits on non-apartment multi-package houses.
+        updateMultiPackageReviewMotion(with: sample, previous: previousSample, speed: effectiveSpeed)
+
         return newlyVerified
+    }
+
+    /// Returns any still-pending non-apartment multi-package reviews matching the given tracked stop IDs
+    /// (used to trigger 1-tap interactive Lock-Screen prompts right after finishing a multi-package house).
+    public func pendingMultiPackageReviews(forStopIDs stopIDs: [String]) -> [MultiPackageReviewItem] {
+        guard !stopIDs.isEmpty, !nonApartmentMultiPackageReviews.isEmpty else { return [] }
+        let idSet = Set(stopIDs)
+        let matchedAddressKeys = Set(stops.filter { idSet.contains($0.id) && !$0.isApartment }.map(\.addressKey))
+        guard !matchedAddressKeys.isEmpty else { return [] }
+        return nonApartmentMultiPackageReviews.filter {
+            matchedAddressKeys.contains($0.id) && $0.resolution == .pendingReview
+        }
     }
 
     /// Assigns a resolved coordinate to one or more stops and retroactively checks recorded shift
@@ -606,7 +934,13 @@ public struct ShiftTrackingSession: Codable, Equatable, Sendable {
                     stops[idx].dwellSeconds = max(stops[idx].dwellSeconds, crumb.dwellSeconds)
                     if stops[idx].paidStopCount == 0 { stops[idx].paidStopCount = 1 }
                     retroactivelyVerified.append(stops[idx].id)
-                    markReviewGPSVerified(addressKey: stops[idx].addressKey, at: crumb.lastSeenAt, distanceM: dist)
+                    markReviewGPSVerified(
+                        addressKey: stops[idx].addressKey,
+                        at: crumb.lastSeenAt,
+                        distanceM: dist,
+                        dwellSeconds: crumb.dwellSeconds,
+                        startedAt: crumb.startedAt
+                    )
                     break
                 }
             }
@@ -644,6 +978,7 @@ public struct ShiftTrackingSession: Codable, Equatable, Sendable {
         resolution: MultiPackageResolution,
         paidStopCount: Int? = nil,
         notes: String? = nil,
+        method: MultiPackageDetectionMethod = .driverConfirmed,
         at now: Date = Date()
     ) -> Bool {
         guard let idx = nonApartmentMultiPackageReviews.firstIndex(where: { $0.id == addressKey }) else { return false }
@@ -660,6 +995,12 @@ public struct ShiftTrackingSession: Codable, Equatable, Sendable {
         case .pendingReview:
             if let paidStopCount {
                 nonApartmentMultiPackageReviews[idx].paidStopCount = min(max(0, paidStopCount), maxPkgs)
+            }
+        }
+        if resolution != .pendingReview {
+            nonApartmentMultiPackageReviews[idx].detectionMethod = method
+            if method == .driverConfirmed {
+                nonApartmentMultiPackageReviews[idx].detectionReason = "Confirmed by driver"
             }
         }
         if let notes { nonApartmentMultiPackageReviews[idx].notes = notes }
@@ -896,6 +1237,29 @@ public struct ShiftTrackingSession: Codable, Equatable, Sendable {
                 )
             }
         } else {
+            // Also record departure-anchored dwell breadcrumb when distance-filtered GPS jumps away after a stop!
+            if let prev = previous {
+                let dt = sample.timestamp.timeIntervalSince(prev.timestamp)
+                let distMoved = Geometry.distance(prev.coordinate, sample.coordinate)
+                let prevSlowEnough = prev.speed < 0 || prev.speed <= 9.0
+                if prevSlowEnough && dt >= 8 && dt <= 600 {
+                    let avgSpeed = distMoved / dt
+                    let inferredDwell = dt - (distMoved / 8.0)
+                    if avgSpeed <= 4.5 && inferredDwell >= 6 {
+                        if dwellBreadcrumbs.count >= 500 {
+                            dwellBreadcrumbs.removeFirst(dwellBreadcrumbs.count - 499)
+                        }
+                        dwellBreadcrumbs.append(ShiftDwellBreadcrumb(
+                            coordinate: prev.coordinate,
+                            startedAt: prev.timestamp,
+                            lastSeenAt: prev.timestamp.addingTimeInterval(inferredDwell),
+                            dwellSeconds: inferredDwell,
+                            minSpeedMPS: min(avgSpeed, prev.speed >= 0 ? prev.speed : avgSpeed),
+                            bestAccuracyM: prev.accuracy
+                        ))
+                    }
+                }
+            }
             commitOpenBreadcrumbIfSignificant()
         }
     }
@@ -910,16 +1274,105 @@ public struct ShiftTrackingSession: Codable, Equatable, Sendable {
         dwellBreadcrumbs.append(open)
     }
 
-    private mutating func markReviewGPSVerified(addressKey: String, at timestamp: Date, distanceM: Double) {
+    private mutating func markReviewGPSVerified(
+        addressKey: String,
+        at timestamp: Date,
+        distanceM: Double,
+        dwellSeconds: Double? = nil,
+        startedAt: Date? = nil
+    ) {
         guard let rIdx = nonApartmentMultiPackageReviews.firstIndex(where: { $0.id == addressKey }) else { return }
         nonApartmentMultiPackageReviews[rIdx].gpsVerified = true
         if nonApartmentMultiPackageReviews[rIdx].gpsVerifiedAt == nil {
             nonApartmentMultiPackageReviews[rIdx].gpsVerifiedAt = timestamp
         }
+        if nonApartmentMultiPackageReviews[rIdx].gpsVisitCount == nil {
+            nonApartmentMultiPackageReviews[rIdx].gpsVisitCount = 1
+        }
         if let prev = nonApartmentMultiPackageReviews[rIdx].gpsDistanceM {
             nonApartmentMultiPackageReviews[rIdx].gpsDistanceM = min(prev, distanceM)
         } else {
             nonApartmentMultiPackageReviews[rIdx].gpsDistanceM = distanceM
+        }
+        if let dwellSeconds, dwellSeconds.isFinite, dwellSeconds > 0 {
+            nonApartmentMultiPackageReviews[rIdx].gpsDwellSeconds = max(nonApartmentMultiPackageReviews[rIdx].gpsDwellSeconds ?? 0, dwellSeconds)
+            applyLongDwellHintIfApplicable(at: rIdx, dwellSeconds: nonApartmentMultiPackageReviews[rIdx].gpsDwellSeconds ?? dwellSeconds)
+        }
+        if let startedAt, reviewActiveDwellStart[addressKey] == nil {
+            reviewActiveDwellStart[addressKey] = startedAt
+        }
+    }
+
+    private mutating func applyLongDwellHintIfApplicable(at rIdx: Int, dwellSeconds: Double) {
+        let item = nonApartmentMultiPackageReviews[rIdx]
+        guard item.resolution == .pendingReview, item.detectionMethod == nil || item.detectionMethod == .longDwellHint else { return }
+        let threshold = Double(30 + 15 * max(1, item.packageCount - 1)) // 45s for 2 pkgs, 60s for 3 pkgs
+        if dwellSeconds >= threshold {
+            nonApartmentMultiPackageReviews[rIdx].detectionMethod = .longDwellHint
+            nonApartmentMultiPackageReviews[rIdx].detectionReason = "Dwell \(Int(dwellSeconds.rounded()))s at door — likely multi-photo"
+        }
+    }
+
+    private mutating func updateMultiPackageReviewMotion(with sample: ShiftLocationSample, previous: ShiftLocationSample?, speed: Double) {
+        guard !nonApartmentMultiPackageReviews.isEmpty else { return }
+        let thresholds = Self.thresholds(for: .houseAddress)
+
+        for rIdx in nonApartmentMultiPackageReviews.indices {
+            guard nonApartmentMultiPackageReviews[rIdx].gpsVerified else { continue }
+            let addrKey = nonApartmentMultiPackageReviews[rIdx].id
+            guard let coord = stops.first(where: { !$0.isApartment && $0.addressKey == addrKey && $0.coordinate != nil })?.coordinate else { continue }
+
+            let dist = Geometry.distance(sample.coordinate, coord)
+            if dist <= thresholds.outerRadiusM {
+                if speed <= thresholds.maxSlowSpeedMPS {
+                    if departedReviewAddresses.contains(addrKey) {
+                        let start = reviewSecondVisitStart[addrKey] ?? sample.timestamp
+                        reviewSecondVisitStart[addrKey] = start
+                        let returnDwell = sample.timestamp.timeIntervalSince(start)
+                        if returnDwell >= 10 {
+                            let visits = max(1, nonApartmentMultiPackageReviews[rIdx].gpsVisitCount ?? 1) + 1
+                            nonApartmentMultiPackageReviews[rIdx].gpsVisitCount = visits
+                            departedReviewAddresses.remove(addrKey)
+                            reviewSecondVisitStart.removeValue(forKey: addrKey)
+                            reviewActiveDwellStart[addrKey] = start
+                            if nonApartmentMultiPackageReviews[rIdx].resolution == .pendingReview &&
+                               nonApartmentMultiPackageReviews[rIdx].detectionMethod != .driverConfirmed {
+                                let paid = min(nonApartmentMultiPackageReviews[rIdx].packageCount, visits)
+                                nonApartmentMultiPackageReviews[rIdx].resolution = .multiPaidStops
+                                nonApartmentMultiPackageReviews[rIdx].paidStopCount = max(2, paid)
+                                nonApartmentMultiPackageReviews[rIdx].detectionMethod = .separateGPSVisits
+                                nonApartmentMultiPackageReviews[rIdx].detectionReason = "Auto: \(visits) separate GPS visits"
+                            }
+                        }
+                    } else if let visitStart = reviewActiveDwellStart[addrKey] {
+                        let dwell = sample.timestamp.timeIntervalSince(visitStart)
+                        if dwell > 0 && dwell <= 900 {
+                            nonApartmentMultiPackageReviews[rIdx].gpsDwellSeconds = max(nonApartmentMultiPackageReviews[rIdx].gpsDwellSeconds ?? 0, dwell)
+                            applyLongDwellHintIfApplicable(at: rIdx, dwellSeconds: nonApartmentMultiPackageReviews[rIdx].gpsDwellSeconds ?? dwell)
+                        }
+                    }
+                }
+            } else if dist > thresholds.outerRadiusM + 30 {
+                // Credit departure-anchored dwell duration before marking departed.
+                if !departedReviewAddresses.contains(addrKey),
+                   let prev = previous,
+                   let visitStart = reviewActiveDwellStart[addrKey],
+                   Geometry.distance(prev.coordinate, coord) <= thresholds.outerRadiusM {
+                    let dt = sample.timestamp.timeIntervalSince(prev.timestamp)
+                    let distMoved = Geometry.distance(prev.coordinate, sample.coordinate)
+                    if dt >= 0 && dt <= 600 {
+                        let extraStationary = max(0, dt - (distMoved / 8.0))
+                        let totalDwell = prev.timestamp.timeIntervalSince(visitStart) + extraStationary
+                        if totalDwell > 0 && totalDwell <= 900 {
+                            nonApartmentMultiPackageReviews[rIdx].gpsDwellSeconds = max(nonApartmentMultiPackageReviews[rIdx].gpsDwellSeconds ?? 0, totalDwell)
+                            applyLongDwellHintIfApplicable(at: rIdx, dwellSeconds: nonApartmentMultiPackageReviews[rIdx].gpsDwellSeconds ?? totalDwell)
+                        }
+                    }
+                }
+                departedReviewAddresses.insert(addrKey)
+                reviewActiveDwellStart.removeValue(forKey: addrKey)
+                reviewSecondVisitStart.removeValue(forKey: addrKey)
+            }
         }
     }
 }

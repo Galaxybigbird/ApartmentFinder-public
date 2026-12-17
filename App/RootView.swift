@@ -56,9 +56,14 @@ struct RootView: View {
             imports.refresh(store: store)
         }
         .task(id: scenePhase) { await checkPublicCatalogWhileActive() }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { imports.refresh(store: store) } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                imports.refresh(store: store)
+                shiftTracker.refreshAutoTrackingState()
+            }
+        }
         .onChange(of: store.personal.activeManifest?.id) { _, _ in
-            shiftTracker.syncWithActiveManifest(autoGeocode: shiftTracker.isTracking)
+            shiftTracker.syncWithActiveManifest(autoGeocode: true)
         }
         .onChange(of: store.publicCatalogDataRevision) { _, _ in
             shiftTracker.syncWithActiveManifest(autoGeocode: false)
