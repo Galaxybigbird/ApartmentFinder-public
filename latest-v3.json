@@ -1,29 +1,29 @@
 {
   "files": {
     "public-catalog.json": {
-      "bytes": 5077900,
-      "compressedBytes": 492022,
-      "compressedSHA256": "64ed5ff1f5c60f3215bd29f86fc29d65110180a5bd339c8fb959d6ab57ac38d8",
+      "bytes": 5085464,
+      "compressedBytes": 493247,
+      "compressedSHA256": "0bb022d4e4b50d702a9d336c03fefd6af2d1fb85e9270a236a35d2e7f2cb8cd8",
       "encoding": "gzip",
-      "sha256": "868d344b76f64a7930d0e940a41e2d68a528be5b7561e28c3aa6801d34125fe9"
+      "sha256": "cfcc1ed6d9bdc921ccb2c15244d18c67769638d191a673fb9ec590abcca8aa49"
     },
     "public-locations.geojson": {
-      "bytes": 227772709,
-      "compressedBytes": 5400340,
-      "compressedSHA256": "07c7ccd5138f5983861cbc192efadfa72cef7b23806f35cab324aa364b1aa678",
+      "bytes": 227849891,
+      "compressedBytes": 5404092,
+      "compressedSHA256": "3df95aacbdac55a6e29050441d0068c0766a4a8f9756bc61cc0da8e864e1ad4e",
       "encoding": "gzip",
-      "sha256": "55261ee4c6534e39b1ed0e16e8464c3c20ff66956c3ab9255867f1014d213fc6"
+      "sha256": "7bdfe82857310a2c3f00f830c083303c24fde0478b5a1ed6559025cfd48cb0c6"
     },
     "public-paths.geojson": {
       "bytes": 8925,
-      "compressedBytes": 997,
-      "compressedSHA256": "75cf78f5190c0b58fe5f57ba2dfa938818a08b6434c222ed9f620341d7156442",
+      "compressedBytes": 998,
+      "compressedSHA256": "32d39cfd20bcad9dfd6c80e0755208735a1a99b4818f196066b2153eea3e4cc9",
       "encoding": "gzip",
-      "sha256": "5dae8d8d68f045cebe9e5a55813f5e6507d56e9b7f2d10793e1d8023320faed9"
+      "sha256": "76f7e2849dcfc8edcffe183e8f9a37b00dc6e8d4f3bd2c3ab017200aaf854389"
     }
   },
-  "packVersion": "2026.12.19.45",
-  "revision": "2026.12.19.45",
+  "packVersion": "2026.12.19.46",
+  "revision": "2026.12.19.46",
   "schemaVersion": 2,
-  "sequence": 305
+  "sequence": 306
 }
