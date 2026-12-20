@@ -78,7 +78,9 @@ struct QuickFinderView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbar }
             .navigationDestination(isPresented: $showingPreview) {
-                if !preview.isEmpty {
+                if let only = preview.first, preview.count == 1, only.unit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    addressPreview(only)
+                } else if !preview.isEmpty {
                     QuickFinderMapView(store: store, location: location, navigation: navigation, offline: $offline,
                                        places: $preview, addUnit: addUnit, remember: remember, done: { dismiss() })
                 }
@@ -316,6 +318,8 @@ struct QuickFinderView: View {
                         Text("Units starting with \(query.unit)")
                     }
                 }
+            } else if !addingUnit && !result.units.addressPins.isEmpty {
+                addressRows(result)
             } else if !query.loadIDs.isEmpty {
                 if query.unit.isEmpty {
                     noResult("No units mapped", "Use Map tools to add a pin.")
@@ -323,7 +327,7 @@ struct QuickFinderView: View {
                     noResult("Unit \(query.unit) not found", "Check the unit or try another apartment.")
                 }
             }
-            if selectedID == nil && (rows.isEmpty || query.communities.count > 1) {
+            if selectedID == nil && ((rows.isEmpty && result.units.addressPins.isEmpty) || query.communities.count > 1) {
                 Section {
                     ForEach(query.communities) { community in
                         Button {
@@ -341,6 +345,64 @@ struct QuickFinderView: View {
                 } header: {
                     if !query.unit.isEmpty && query.loadIDs.isEmpty { Text("Choose an apartment") }
                 }
+            }
+        }
+    }
+
+    private func addressRows(_ result: Result) -> some View {
+        Section {
+            ForEach(result.units.addressPins) { place in
+                Button {
+                    guard request == result.request, !addingUnit else { return }
+                    // An address can be inspected, never added to a route,
+                    // saved as a recent unit or linked to a manifest stop.
+                    pendingSubmit = nil
+                    focus = nil
+                    preview = [place]
+                    showingPreview = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "mappin.circle").font(.title2).foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(place.address).font(.headline)
+                            Text("Show address pin").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+                    }.padding(.vertical, 4).frame(minHeight: 48).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("finder.addressPin.\(place.id)")
+            }
+        } header: {
+            Text(result.query.unit.isEmpty ? "Address pins only" : "Unit \(result.query.unit) isn’t mapped")
+        }
+    }
+
+    private func addressPreview(_ place: Place) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            FinderPinMap(places: [place], selected: place, location: location, select: { _ in })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityIdentifier("finder.address.map")
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Text(place.address).font(.headline)
+                if let site = store.community(id: place.communityID) {
+                    Text(site.name).font(.subheadline)
+                }
+                Label("Address only · Check the entrance", systemImage: "mappin.and.ellipse")
+                    .font(.caption.weight(.semibold))
+                if !place.notes.isEmpty {
+                    Text(place.notes).font(.footnote).foregroundStyle(.secondary)
+                        .lineLimit(3)
+                }
+            }.padding()
+        }
+        .navigationTitle("Address pin")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { dismiss() }.accessibilityIdentifier("finder.address.done")
             }
         }
     }

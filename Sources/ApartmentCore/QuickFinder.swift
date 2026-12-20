@@ -9,6 +9,7 @@ public struct QuickFinder: Sendable {
     public let communities: [Community]
     public let loadIDs: [String]
     private let streets: [String: Set<String>]
+    private let displayStreet: [String: String]
     private let literalUnit: String
     private let needsUnitChoice: Bool
 
@@ -18,7 +19,8 @@ public struct QuickFinder: Sendable {
         /// A keyboard submission may open only a unique, complete unit match.
         /// A visible prefix suggestion always needs an explicit tap.
         public let direct: Place?
-        public static let empty = Units(exact: [], rows: [], direct: nil)
+        public let addressPins: [Place]
+        public static let empty = Units(exact: [], rows: [], direct: nil, addressPins: [])
     }
 
     public init(address: String, unit: String = "", selectedID: String? = nil,
@@ -51,10 +53,12 @@ public struct QuickFinder: Sendable {
 
         lazy var query = FinderSearch.Query(input.property)
         var restrictions: [String: Set<String>] = [:]
+        var displays: [String: String] = [:]
         for id in input.exactStreet == nil ? loadIDs : matches.map(\.id) {
             guard let community = index.communitiesByID[id] else { continue }
             if let streetKey = input.exactStreet {
-                restrictions[id] = [streetKey]
+                displays[id] = streetKey
+                restrictions[id] = index.equivalentStreetKeys[streetKey] ?? [streetKey]
             } else if !input.isLabel && !index.matchesNameOrAlias(query, communityID: id) {
                 // Matching a house number or a street in a multi-address complex
                 // must not silently return a unit at a neighboring street.
@@ -64,16 +68,22 @@ public struct QuickFinder: Sendable {
                         keys.insert(LocalSearch.addressKey(street))
                     }
                 }
+                if keys.count == 1 { displays[id] = keys.first }
+                let literalKeys = keys
+                for key in literalKeys {
+                    if let variants = index.equivalentStreetKeys[key] { keys.formUnion(variants) }
+                }
                 restrictions[id] = keys
             }
         }
+        displayStreet = displays
         streets = restrictions
     }
 
     /// Show the address that narrowed the search when the property has
     /// multiple streets. Keep the primary address for a property-wide query.
     public func displayAddress(for community: Community) -> String {
-        guard let allowed = streets[community.id], allowed.count == 1, let key = allowed.first else {
+        guard let key = displayStreet[community.id] else {
             return community.address
         }
         return community.matchingAddresses.first { LocalSearch.addressKey($0) == key } ?? community.address
@@ -112,7 +122,34 @@ public struct QuickFinder: Sendable {
         suggestions.sort(by: Self.precedes)
         let direct = !needsUnitChoice && communities.count == 1 && exact.count == 1 && exact[0].identityUncertain != true
             ? exact.first : nil
-        return Units(exact: exact, rows: exact + suggestions, direct: direct)
+        let references = exact.isEmpty && suggestions.isEmpty ? addressPins(in: places) : []
+        return Units(exact: exact, rows: exact + suggestions, direct: direct, addressPins: references)
+    }
+
+    /// A street-addressed home may legitimately have no apartment number.
+    /// Offer a separately labeled map only if this exact scope has no units.
+    /// Never let a building enter the exact/prefix lists or automatic selection.
+    private func addressPins(in places: [Place]) -> [Place] {
+        guard communities.count == 1, let id = loadIDs.first else { return [] }
+        let allowed = streets[id]
+        var addresses: [String: Place] = [:]
+        var ambiguous = Set<String>()
+        for place in places where place.communityID == id && place.referenceKind == nil {
+            guard place.kind == .building || place.kind == .unitPosition || place.kind == .door else { continue }
+            let street = LocalSearch.addressKey(place.address)
+            if street.isEmpty || allowed?.contains(street) == false { continue }
+            if !LocalSearch.normalized(place.unit).isEmpty {
+                if place.kind != .building { return [] }
+                continue
+            }
+            guard place.kind != .door, place.coordinate.isValid else { continue }
+            if let previous = addresses[street], previous.coordinate != place.coordinate {
+                ambiguous.insert(street)
+            } else {
+                addresses[street] = place
+            }
+        }
+        return addresses.filter { !ambiguous.contains($0.key) }.map(\.value).sorted(by: Self.precedes)
     }
 
     private static func precedes(_ lhs: Place, _ rhs: Place) -> Bool {

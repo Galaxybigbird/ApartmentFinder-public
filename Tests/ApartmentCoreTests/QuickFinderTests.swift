@@ -279,6 +279,75 @@ final class QuickFinderTests: XCTestCase {
         XCTAssertEqual(q.units(in: records).direct?.id, "a")
     }
 
+    func testDeclaredStreetVariantsOpenTheSamePinButKeepTheTypedStreet() throws {
+        let a = site("bryan", "Richard Bryan", "2651 Searles Ave",
+                     other: ["2651 E Searles Ave", "2701 E Searles Ave"])
+        let b = site("strip", "Strip", "8445 Las Vegas Blvd S", other: ["8445 S Las Vegas Blvd"])
+        let index = FinderSearch.CommunityIndex(communities: [a, b])
+        let records = [point("a", "1001", site: a.id, street: a.address),
+                       point("b", "1001", site: b.id, street: b.address),
+                       point("neighbor", "1001", site: a.id, street: "2701 E Searles Ave")]
+        for (street, expected, group) in [("2651 E Searles Ave", "a", a),
+                                          ("2701 E Searles Ave", "neighbor", a),
+                                          ("8445 S Las Vegas Blvd", "b", b)] {
+            for query in [QuickFinder(address: street, unit: "1001", index: index),
+                          QuickFinder(address: street + " #1001", index: index),
+                          QuickFinder(address: street + " #1001", selectedID: group.id, index: index)] {
+                let result = query.units(in: records)
+                XCTAssertEqual(query.displayAddress(for: group), street)
+                XCTAssertEqual(result.exact.map(\.id), [expected])
+                XCTAssertEqual(result.direct?.id, expected)
+            }
+        }
+        let conflict = QuickFinder(address: "2651 E Searles Ave #1001", unit: "1200", index: index)
+        XCTAssertTrue(conflict.units(in: records).rows.isEmpty)
+        let partial = QuickFinder(address: "2651 E Searles", unit: "1001", selectedID: a.id, index: index)
+        XCTAssertEqual(partial.units(in: records).exact.map(\.id), ["a"])
+    }
+
+    func testOmittedDirectionCannotBridgeConflictingStreetsWithinOrBetweenProperties() {
+        let both = site("both", "Crossing", "121 Creek Way", other: ["121 E Creek Way", "121 W Creek Way"])
+        let sameOwner = FinderSearch.CommunityIndex(communities: [both])
+        let records = [point("unknown", "2", site: both.id, street: both.address),
+                       point("east", "2", site: both.id, street: "121 East Creek Way"),
+                       point("west", "2", site: both.id, street: "121 West Creek Way")]
+        for row in records {
+            let query = QuickFinder(address: row.address, unit: "2", index: sameOwner)
+            XCTAssertEqual(query.units(in: records).exact.map(\.id), [row.id])
+        }
+        let hidden = QuickFinder(address: "121 Creek Way", unit: "2", index: sameOwner)
+        XCTAssertTrue(hidden.units(in: Array(records.dropFirst())).rows.isEmpty)
+        let groups = [site("both", "Maple", "121 Creek Way", other: ["121 East Creek Way"]),
+                      site("other", "Pear", "121 West Creek Way")]
+        let different = FinderSearch.CommunityIndex(communities: groups)
+        let query = QuickFinder(address: "121 E Creek Way #2", index: different)
+        XCTAssertTrue(query.units(in: [records[0]]).rows.isEmpty)
+    }
+
+    func testAddressOnlyResultsRequireATapAndCanNeverBeADoorOrRouteStop() {
+        let a = site("a", "Oak Estate", "201 Cedar Ave", other: ["203 Cedar Ave"])
+        let index = FinderSearch.CommunityIndex(communities: [a])
+        var x = point("x", "", site: a.id, street: a.address)
+        x.kind = .building
+        let y = point("y", "", site: a.id, street: "203 Cedar Ave")
+        let another = point("other", "", site: "other", street: a.address)
+        let records = [y, x, another]
+        let query = QuickFinder(address: "201 Cedar Ave #123", index: index)
+        let result = query.units(in: records)
+        XCTAssertNil(result.direct)
+        XCTAssertTrue(result.rows.isEmpty)
+        XCTAssertEqual(result.addressPins.map(\.id), ["x"])
+        let numbered = point("z", "223", site: a.id, street: a.address)
+        XCTAssertTrue(query.units(in: records + [numbered]).addressPins.isEmpty)
+        let blank = QuickFinder(address: "", selectedID: a.id, index: index)
+        XCTAssertEqual(Set(blank.units(in: records).addressPins.map(\.id)), ["x", "y"])
+        var letter = x
+        letter.unit = "A"
+        XCTAssertTrue(query.units(in: [letter]).addressPins.isEmpty)
+        let conflict = QuickFinder(address: "201 Cedar Ave #128", unit: "4", index: index)
+        XCTAssertTrue(conflict.units(in: records).addressPins.isEmpty)
+    }
+
     func testLiteralUnitSpellingsResolveToTheirOwnRecordsAndBuildingSummariesAreNotUnits() {
         let printed = point("source", "APT 136")
         let numeric = point("number", "136")
@@ -359,6 +428,7 @@ final class QuickFinderTests: XCTestCase {
         var samples: [Double] = []
         var streetChecks = 0, streetMisses = 0, wrongDirect = 0, differingChoices = 0
         var oneLineChecks = 0, oneLineMisses = 0
+        var variantChecks = 0, variantMisses = 0
         for community in index.orderedCommunities {
             let byName = QuickFinder(address: community.name, index: index)
             if !byName.communities.contains(where: { $0.id == community.id }) || !byName.unit.isEmpty {
@@ -420,6 +490,30 @@ final class QuickFinderTests: XCTestCase {
                     }
                 }
             }
+            // Enumerate declared postal spellings that differ only in a
+            // directional. Build expectations from the live records, never
+            // from the index being tested. Do not combine conflicting streets.
+            let declared = Set(community.matchingAddresses.map { LocalSearch.addressKey($0) })
+            let postal = Dictionary(grouping: expected, by: { LocalSearch.addressKey($0.address) })
+            for alias in community.matchingAddresses {
+                let aliasKey = LocalSearch.addressKey(alias)
+                guard postal[aliasKey] == nil else { continue }
+                let keys = postal.keys.filter { LocalSearch.sameStreetIgnoringDirectional($0, aliasKey) }
+                guard keys.count == 1, let street = keys.first, declared.contains(street),
+                      let compatible = postal[street] else { continue }
+                for (key, group) in Dictionary(grouping: compatible, by: { LocalSearch.normalized($0.unit) }) {
+                    variantChecks += 1
+                    let lookup = QuickFinder(address: alias, unit: key, index: index)
+                    let matches = lookup.units(in: records)
+                    let expectedIDs = Set(group.map(\.id))
+                    if Set(matches.exact.map(\.id)) != expectedIDs ||
+                        (matches.direct != nil && (group.count != 1 || group.first?.identityUncertain == true ||
+                            matches.direct?.id != group.first?.id)) {
+                        variantMisses += 1
+                        if variantMisses <= 8 { print("Finder variant missed \(alias) \(key) at \(community.id)") }
+                    }
+                }
+            }
             let sample = expected[expected.count / 2]
             // Test both paste formats with an actual printed label from
             // each property. An explicit marker avoids a bare number that
@@ -446,6 +540,9 @@ final class QuickFinderTests: XCTestCase {
         print("FINDER COVERAGE properties=\(index.orderedCommunities.count) populated=\(populated) numbered=\(numbered) multi=\(colliding) missing=\(missing) nameMisses=\(nameMisses)")
         print("FINDER STREET checks=\(streetChecks) missed=\(streetMisses) wrongDirect=\(wrongDirect) distinctChoices=\(differingChoices)")
         print("FINDER COMBINED checks=\(oneLineChecks) missed=\(oneLineMisses)")
+        print("FINDER VARIANTS checks=\(variantChecks) missed=\(variantMisses)")
+        XCTAssertGreaterThan(variantChecks, 0)
+        XCTAssertEqual(variantMisses, 0)
         XCTAssertEqual(oneLineMisses, 0)
         XCTAssertEqual(oneLineChecks, populated * 2)
         XCTAssertEqual(streetMisses, 0)

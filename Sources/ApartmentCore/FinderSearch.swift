@@ -20,6 +20,7 @@ public enum FinderSearch {
         public let resolver: DeliveryAddress.Resolver
         public let knownAddresses: [String]
         internal let knownAddressSet: Set<String>
+        internal let equivalentStreetKeys: [String: Set<String>]
         private let knownStreetKeys: Set<String>
         private let entries: [Entry]
         private let entryByID: [String: Int]
@@ -122,6 +123,7 @@ public enum FinderSearch {
             }
             self.communitiesByID = byID
             self.communitiesByAddressKey = byAddrKey
+            self.equivalentStreetKeys = Self.equivalentStreets(byAddrKey)
             self.knownAddresses = allAddresses
             self.knownAddressSet = addrSet
             self.knownStreetKeys = streetKeys
@@ -129,6 +131,30 @@ public enum FinderSearch {
             self.entries = builtEntries
             self.entryByID = indexByID
             self.entriesByLabel = labelIndex
+        }
+
+        /// Collapse only the spellings the catalog actually declares. A
+        /// second owner or opposing directions make the whole group unsafe.
+        /// Keep literal keys untouched for delivery imports and display.
+        private static func equivalentStreets(_ byStreet: [String: [Community]]) -> [String: Set<String>] {
+            var directed: [String: [String]] = [:]
+            for street in byStreet.keys {
+                if let base = LocalSearch.directionalStrippedKey(street) {
+                    directed[base, default: []].append(street)
+                }
+            }
+            var safe: [String: Set<String>] = [:]
+            for (base, directions) in directed {
+                guard let first = directions.first,
+                      directions.count > 1 || byStreet[base] != nil,
+                      directions.allSatisfy({ LocalSearch.sameStreetIgnoringDirectional(first, $0) }) else { continue }
+                var group = Set(directions)
+                if byStreet[base] != nil { group.insert(base) }
+                guard let owner = byStreet[first]?.first?.id,
+                      group.allSatisfy({ byStreet[$0]?.count == 1 && byStreet[$0]?.first?.id == owner }) else { continue }
+                for key in group { safe[key] = group }
+            }
+            return safe
         }
 
         /// Preserve literal property names such as “Pacific Harbor #1” before

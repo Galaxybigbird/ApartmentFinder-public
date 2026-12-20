@@ -139,9 +139,10 @@ struct FinderPinMap: View {
             let checked = place.isCheckedFinderDoor
             return .init(id: place.id, stopID: place.id, placeID: place.id, coordinate: place.coordinate,
                 sequenceID: index + 1, sequence: places.count == 1 ? "" : String(index + 1),
-                unit: place.unit, building: place.building, status: place.finderEvidenceTitle,
+                unit: place.unit, building: place.building, status: place.unit.isEmpty ? "Address only" : place.finderEvidenceTitle,
                 ready: checked, completed: false, selected: selected.id == place.id,
-                estimated: place.verification == .estimated || place.identityUncertain == true, referenceLabel: nil,
+                estimated: place.unit.isEmpty || place.verification == .estimated || place.identityUncertain == true,
+                referenceLabel: place.unit.isEmpty ? "Address pin" : nil,
                 radius: place.mapHighlightRadius(ready: checked), frontage: place.entranceSideEstimate?.frontage ?? [])
         }
         // A dashed segment means stop order only. Keep approximate and
@@ -155,7 +156,7 @@ struct FinderPinMap: View {
         }
         ApartmentDeliveryMapScene(groupID: selected.communityID, community: nil, pins: points,
             guides: guides, areas: [], frameCoordinates: places.map(\.coordinate),
-            coverage: places.count == 1 ? "Unit \(selected.unit)" : "\(places.count) units",
+            coverage: selected.unit.isEmpty ? "Address only" : (places.count == 1 ? "Unit \(selected.unit)" : "\(places.count) units"),
             locker: nil, location: location, select: select, finding: true)
     }
 }

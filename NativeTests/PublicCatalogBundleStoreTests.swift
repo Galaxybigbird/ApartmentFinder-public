@@ -103,7 +103,7 @@ final class PublicCatalogBundleStoreTests: XCTestCase {
                                               publicCatalogStore: cache, publicCatalogClient: offline)
         func check(_ app: AppStore) throws {
             XCTAssertNil(app.errorMessage)
-            XCTAssertEqual(app.publicCatalogRevisionLabel, "2026.12.20.133")
+            XCTAssertEqual(app.publicCatalogRevisionLabel, "2026.12.20.142")
             XCTAssertGreaterThanOrEqual(app.communities.count, 3_388)
             XCTAssertEqual(app.verifiedDoorCount, 0)
             let query = QuickFinder(address: "7955 W Badura Ave #226", index: app.finderIndex)
@@ -116,6 +116,35 @@ final class PublicCatalogBundleStoreTests: XCTestCase {
             XCTAssertEqual(candidate.verification, .estimated)
             XCTAssertNil(results.direct)
             XCTAssertEqual(app.place(id: candidate.id), candidate)
+            var previous: Place?
+            for text in ["2651 Searles Ave #1001", "2651 E Searles Ave #1001",
+                         "Senator Richard Bryan Senior Apartments #1001"] {
+                let lookup = QuickFinder(address: text, index: app.finderIndex)
+                let found = lookup.units(in: lookup.loadIDs.flatMap { app.places(in: $0) })
+                XCTAssertEqual(found.exact.count, 1, text)
+                let match = try XCTUnwrap(found.exact.first)
+                XCTAssertEqual(match.communityID, "lv118", text)
+                if let previous { XCTAssertEqual(match.id, previous.id, text) }
+                previous = match
+            }
+            for (text, expected) in [("1915 N Simmons St #2081", "w34-89106-t-m-i-f-ii-portola"),
+                                     ("8445 S Las Vegas Blvd #2176", "diamond-sands"),
+                                     ("171 W Van Wagenen St #12-A", "espinoza-terrace-henderson")] {
+                let lookup = QuickFinder(address: text, index: app.finderIndex)
+                let found = lookup.units(in: lookup.loadIDs.flatMap { app.places(in: $0) })
+                XCTAssertEqual(found.exact.map(\.communityID), [expected], text)
+                XCTAssertTrue(found.addressPins.isEmpty, text)
+            }
+            for text in ["6555 N Pecos Rd #9000", "7127 Mission Hills Dr #9000"] {
+                let lookup = QuickFinder(address: text, index: app.finderIndex)
+                let found = lookup.units(in: lookup.loadIDs.flatMap { app.places(in: $0) })
+                XCTAssertNil(found.direct, text)
+                XCTAssertTrue(found.rows.isEmpty, text)
+                XCTAssertEqual(found.addressPins.count, 1, text)
+                let pin = try XCTUnwrap(found.addressPins.first)
+                XCTAssertTrue(pin.unit.isEmpty, text)
+                XCTAssertTrue(text.uppercased().hasPrefix(pin.address.uppercased()), text)
+            }
             let absent = QuickFinder(address: "7955 W Badura Ave #1000", index: app.finderIndex)
             XCTAssertTrue(absent.units(in: app.places(in: "cabrillo")).exact.isEmpty)
             for text in ["8610 S Maryland Pkwy #1005", "15 Via Mantova #401", "40 Via Mantova #403"] {
@@ -139,9 +168,9 @@ final class PublicCatalogBundleStoreTests: XCTestCase {
         XCTAssertEqual(installed?.personal, before)
         installed = nil
         let selected = try XCTUnwrap(cache.loadIndexed())
-        XCTAssertEqual(selected.manifest.sequence, 393)
+        XCTAssertEqual(selected.manifest.sequence, 402)
         XCTAssertEqual(selected.catalog.communities.count, 3_388)
-        XCTAssertEqual(selected.placeStore.totalCount, 376_349)
+        XCTAssertEqual(selected.placeStore.totalCount, 376_352)
         XCTAssertFalse(selected.canRollback)
         let reopened = AppStore(storeURL: url, resourceBundle: .main, packDirectory: packs,
                                 publicCatalogStore: cache, publicCatalogClient: offline)
