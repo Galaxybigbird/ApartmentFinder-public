@@ -106,6 +106,15 @@ REQUIRED_SCREENSHOTS = {
         "Finder selection stays independent after manifest replacement",
         "Finder query survives mini-route completion and Undo",
     ),
+    "QuickFinderUITests/testShorthandSearchShowsPinWithoutImportingOrEditing()": (
+        "QuickFinder-Search", "QuickFinder-Results", "QuickFinder-Pin",
+    ),
+    "QuickFinderUITests/testPropertyFirstThenAddAnotherUnitWithoutChangingManifest()": (
+        "QuickFinder-MiniRoute",
+    ),
+    "QuickFinderUITests/testOpenActualMiniRouteAtRequestedStopInsteadOfNext()": (
+        "QuickFinder-ActiveStop",
+    ),
     "FinderTabTests/testClubsFollowupEstimatesStayQualifiedWithoutManifest()": (
         "Clubs estimated unit 1094 with unknown floor",
         "Clubs estimated unit 2095 with unknown floor",
@@ -126,7 +135,7 @@ def expected_test_count(root):
             tests.extend(re.findall(r"(?m)^\s*func\s+(test[A-Za-z0-9_]*)\s*\(",
                                     path.read_text(encoding="utf-8")))
         counts[directory] = len(tests)
-    require(counts == {"NativeTests": 96, "UITests": 47}, "Reviewed native test inventory changed")
+    require(counts == {"NativeTests": 101, "UITests": 53}, "Reviewed native test inventory changed")
     return sum(counts.values())
 
 

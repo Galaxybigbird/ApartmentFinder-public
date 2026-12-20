@@ -27,7 +27,7 @@ final class FinderTabTests: XCTestCase {
 
     func testDefaultApartmentsAndBothTabsRetainStateAfterDeliveryCompletion() {
         XCTAssertTrue(app.tabBars.buttons["Apartments"].isSelected)
-        XCTAssertTrue(app.tabBars.buttons["Finder"].exists)
+        XCTAssertTrue(app.buttons["apartments.finder"].exists)
         importTuscano()
         app.buttons["apartment.tuscano"].tap()
         app.buttons["mini.start"].tap()
@@ -47,7 +47,9 @@ final class FinderTabTests: XCTestCase {
         XCTAssertTrue(correction.waitForExistence(timeout: 5))
         expectHittable(correction)
 
-        app.tabBars.buttons["Apartments"].tap()
+        app.buttons["finder.tools.close"].tap()
+        XCTAssertTrue(app.buttons["finder.close"].waitForExistence(timeout: 5))
+        app.buttons["finder.close"].tap()
         XCTAssertTrue(app.buttons["mini.delivered"].waitForExistence(timeout: 5),
                       "Apartments must retain its active mini-route when switching tabs")
         XCTAssertEqual(app.staticTexts["mini.next"].label, nextBefore)
@@ -168,7 +170,9 @@ final class FinderTabTests: XCTestCase {
     func testFinderAutomaticallyReacquiresGPSAfterTabSwitchAndForeground() {
         openFinder()
         expectFinderGPS()
-        app.tabBars.buttons["Apartments"].tap()
+        app.buttons["finder.tools.close"].tap()
+        XCTAssertTrue(app.buttons["finder.close"].waitForExistence(timeout: 5))
+        app.buttons["finder.close"].tap()
         openFinder()
         expectFinderGPS()
 
@@ -263,13 +267,17 @@ final class FinderTabTests: XCTestCase {
         result.tap()
         expectFinderSelectionAndDestination()
 
-        app.tabBars.buttons["Apartments"].tap()
+        app.buttons["finder.tools.close"].tap()
+        XCTAssertTrue(app.buttons["finder.close"].waitForExistence(timeout: 5))
+        app.buttons["finder.close"].tap()
         importTuscano()
         XCTAssertEqual(app.staticTexts["apartments.manifest-name"].label, "Previous-day.csv")
         openFinder()
         expectFinderSelectionAndDestination()
 
-        app.tabBars.buttons["Apartments"].tap()
+        app.buttons["finder.tools.close"].tap()
+        XCTAssertTrue(app.buttons["finder.close"].waitForExistence(timeout: 5))
+        app.buttons["finder.close"].tap()
         app.buttons["apartment.tuscano"].tap()
         app.buttons["mini.start"].tap()
         XCTAssertTrue(app.staticTexts["mini.next"].waitForExistence(timeout: 8))
@@ -283,7 +291,9 @@ final class FinderTabTests: XCTestCase {
         expectFinderSelectionAndDestination()
         screenshot("Finder selection stays independent after manifest replacement")
 
-        app.tabBars.buttons["Apartments"].tap()
+        app.buttons["finder.tools.close"].tap()
+        XCTAssertTrue(app.buttons["finder.close"].waitForExistence(timeout: 5))
+        app.buttons["finder.close"].tap()
         app.buttons["apartment.tuscano"].tap()
         app.buttons["mini.start"].tap()
         let complete = app.buttons["mini.completeRoute"]
@@ -296,7 +306,9 @@ final class FinderTabTests: XCTestCase {
         openFinder()
         expectFinderSelectionAndDestination()
 
-        app.tabBars.buttons["Apartments"].tap()
+        app.buttons["finder.tools.close"].tap()
+        XCTAssertTrue(app.buttons["finder.close"].waitForExistence(timeout: 5))
+        app.buttons["finder.close"].tap()
         let undo = app.buttons["mini.undoRoute"]
         expectHittable(undo)
         expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: undo)
@@ -340,9 +352,15 @@ final class FinderTabTests: XCTestCase {
     }
 
     private func openFinder() {
-        let tab = app.tabBars.buttons["Finder"]
-        XCTAssertTrue(tab.waitForExistence(timeout: 5))
-        tab.tap()
+        let finder = app.buttons["apartments.finder"]
+        XCTAssertTrue(finder.waitForExistence(timeout: 8))
+        finder.tap()
+        let menu = app.buttons["finder.more"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        let tools = app.buttons["finder.tools"]
+        XCTAssertTrue(tools.waitForExistence(timeout: 5))
+        tools.tap()
         XCTAssertTrue(app.buttons["finder.community"].waitForExistence(timeout: 5))
     }
 

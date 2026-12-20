@@ -247,7 +247,7 @@ final class ApartmentMiniRouteTests: XCTestCase {
     }
     func testApartmentOnlyListIsOrderedAndUnmatchedStopsStayReviewable() {
         XCTAssertTrue(app.tabBars.buttons["Apartments"].isSelected)
-        XCTAssertTrue(app.tabBars.buttons["Finder"].exists)
+        XCTAssertTrue(app.buttons["apartments.finder"].exists)
         XCTAssertFalse(app.tabBars.buttons["My maps"].exists)
         app.buttons["apartments.settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))

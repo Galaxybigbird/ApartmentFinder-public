@@ -41,7 +41,15 @@ final class PublicCatalogUpdatesUITests: XCTestCase {
 
     func testOfflineRefreshKeepsCatalogSelectionAndPinEditingAvailable() {
         XCTAssertTrue(app.tabBars.buttons["Apartments"].isSelected)
-        app.tabBars.buttons["Finder"].tap()
+        let finder = app.buttons["apartments.finder"]
+        XCTAssertTrue(finder.waitForExistence(timeout: 8))
+        finder.tap()
+        let menu = app.buttons["finder.more"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        let tools = app.buttons["finder.tools"]
+        XCTAssertTrue(tools.waitForExistence(timeout: 5))
+        tools.tap()
         XCTAssertTrue(app.buttons["finder.community"].waitForExistence(timeout: 5))
         // Use the production picker search instead of walking the full catalog.
         // Keep the identical Tuscano fixture and one final community-row tap.
@@ -152,11 +160,13 @@ final class PublicCatalogUpdatesUITests: XCTestCase {
         expectPinEditor()
         app.navigationBars["Correct a location"].buttons["Cancel"].tap()
 
-        app.tabBars.buttons["Apartments"].tap()
+        app.buttons["finder.tools.close"].tap()
+        XCTAssertTrue(app.buttons["finder.close"].waitForExistence(timeout: 5))
+        app.buttons["finder.close"].tap()
         XCTAssertTrue(app.buttons["apartments.import"].waitForExistence(timeout: 5))
         app.buttons["catalogUpdates.open"].tap()
         XCTAssertTrue(revision.waitForExistence(timeout: 5))
-        XCTAssertEqual(revision.label, installedRevision, "Both tabs must show the same retained public data")
+        XCTAssertEqual(revision.label, installedRevision, "Finder and Apartments must show the same retained public data")
         XCTAssertTrue(status.label.localizedCaseInsensitiveContains("offline"))
         app.buttons["catalogUpdates.close"].tap()
         XCTAssertTrue(app.buttons["apartments.import"].isEnabled)

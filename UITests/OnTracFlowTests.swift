@@ -554,7 +554,7 @@ final class OnTracFlowTests: XCTestCase {
         XCTAssertTrue(tuscano.waitForExistence(timeout: 10))
         XCTAssertLessThan(tango.frame.minY, tuscano.frame.minY)
         XCTAssertTrue(app.tabBars.buttons["Apartments"].isSelected)
-        XCTAssertTrue(app.tabBars.buttons["Finder"].exists)
+        XCTAssertTrue(app.buttons["apartments.finder"].exists)
         tuscano.tap()
         XCTAssertTrue(app.buttons["mini.stop.27"].waitForExistence(timeout: 10))
         app.buttons["mini.start"].tap()

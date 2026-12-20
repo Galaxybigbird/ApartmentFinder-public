@@ -65,7 +65,7 @@ jobs:
             -only-testing:ApartmentFinderTests/ManifestReplacementTests/testSharedManifestCommitAppliesLastEventFilterAndPersistsImportReport \
             -only-testing:ApartmentFinderTests/ManifestReplacementTests/testSharedManifestLogToPayTrackerKeepsActiveRouteAndPersistsAcrossReopen \
             -only-testing:ApartmentFinderTests/ManifestReplacementTests/testImportingLoadedManifestAutomaticallyAddsToStopsAndPayAndPreservesReviewDeltas \
-            CODE_SIGNING_ALLOWED=NO | tee "$RUNNER_TEMP/ios-manifest-tests.log"
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO | tee "$RUNNER_TEMP/ios-manifest-tests.log"
           grep -E "Test Case .* (passed|failed)|Executed .* tests|TEST SUCCEEDED" "$RUNNER_TEMP/ios-manifest-tests.log"
 
           grep -q "QuickFinderUITests.*testShorthandSearchShowsPinWithoutImportingOrEditing.*passed" "$RUNNER_TEMP/ios-manifest-tests.log"

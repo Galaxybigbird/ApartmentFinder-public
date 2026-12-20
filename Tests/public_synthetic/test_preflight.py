@@ -521,9 +521,9 @@ xcrun() {
 
     def test_reviewed_native_inventory_matches_current_source(self):
         artifact = module('public_preflight_artifact', ROOT / 'scripts/testflight-artifact.py')
-        self.assertEqual(artifact.expected_test_count(ROOT), 143)
+        self.assertEqual(artifact.expected_test_count(ROOT), 154)
         profile = json.loads((ROOT / 'scripts/iteration-profile.json').read_text())
-        self.assertEqual(profile['full_acceptance'], {'native': 96, 'ui': 47, 'original_pngs': 48})
+        self.assertEqual(profile['full_acceptance'], {'native': 101, 'ui': 53, 'original_pngs': 53})
 
 
     def test_public_selection_is_exact_and_excludes_private_acceptance(self):

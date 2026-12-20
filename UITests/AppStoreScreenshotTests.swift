@@ -84,27 +84,24 @@ final class AppStoreScreenshotTests: XCTestCase {
         XCTAssertFalse(springboard.alerts.firstMatch.exists, "Unexpected system alert visible during screenshot 03")
         try snap("03-active-mini-route-map.png")
 
-        // 4. Finder tab with 2one5 map
-        app.tabBars.buttons["Finder"].tap()
-        let pickerBtn = app.buttons["finder.community"]
-        XCTAssertTrue(pickerBtn.waitForExistence(timeout: 10))
-        pickerBtn.tap()
-
-        // 5. Community picker sheet
-        let searchField = app.textFields["communityPicker.search"]
+        // Show the live property list and the unit pin from the production search sheet.
+        let finder = app.buttons["apartments.finder"]
+        XCTAssertTrue(finder.waitForExistence(timeout: 10))
+        finder.tap()
+        let searchField = app.textFields["finder.address"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
-        sleep(1)
-        try snap("05-community-picker.png")
-
-        searchField.tap()
         searchField.typeText("2one5")
-        let targetRow = app.buttons["finder.community.2one5"]
-        XCTAssertTrue(targetRow.waitForExistence(timeout: 10))
-        targetRow.tap()
-
-        XCTAssertTrue(app.otherElements["finder.map"].waitForExistence(timeout: 10) || app.buttons["finder.search"].waitForExistence(timeout: 10))
-        // Switch Local map toggle off to showcase satellite pins if visible, or capture clean offline/online map
-        sleep(3)
+        let site = app.buttons["finder.site.2one5"]
+        XCTAssertTrue(site.waitForExistence(timeout: 10))
+        try snap("05-community-picker.png")
+        site.tap()
+        let unit = app.textFields["finder.unit"]
+        XCTAssertTrue(unit.waitForExistence(timeout: 10))
+        unit.typeText("1011")
+        app.buttons["finder.search"].tap()
+        XCTAssertTrue(app.staticTexts["finder.pin.title"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.maps.firstMatch.waitForExistence(timeout: 10))
+        sleep(3) // Allow satellite tiles to render for the store screenshot.
         try snap("04-finder-community.png")
     }
 }
