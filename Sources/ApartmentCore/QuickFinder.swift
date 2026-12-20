@@ -10,6 +10,7 @@ public struct QuickFinder: Sendable {
     public let loadIDs: [String]
     private let streets: [String: Set<String>]
     private let literalUnit: String
+    private let needsUnitChoice: Bool
 
     public struct Units: Sendable {
         public let exact: [Place]
@@ -32,6 +33,7 @@ public struct QuickFinder: Sendable {
         property = suggesting ? "" : input.property
         self.unit = separate.isEmpty ? input.unit : separate
         literalUnit = LocalSearch.normalized(separate.isEmpty ? input.unit : unit)
+        needsUnitChoice = input.possibleZIP && separate.isEmpty
         conflict = input.conflict || (!separate.isEmpty && !input.unit.isEmpty &&
             LocalSearch.normalized(separate) != LocalSearch.normalized(input.unit))
         let matches: [Community]
@@ -108,7 +110,7 @@ public struct QuickFinder: Sendable {
         if exact.isEmpty { exact = alternate }
         exact.sort(by: Self.precedes)
         suggestions.sort(by: Self.precedes)
-        let direct = communities.count == 1 && exact.count == 1 && exact[0].identityUncertain != true
+        let direct = !needsUnitChoice && communities.count == 1 && exact.count == 1 && exact[0].identityUncertain != true
             ? exact.first : nil
         return Units(exact: exact, rows: exact + suggestions, direct: direct)
     }
@@ -164,12 +166,13 @@ public struct QuickFinder: Sendable {
         var exactStreet: String?
         var isLabel = false
         var conflict = false
+        var possibleZIP = false
     }
 
     private static let unitPrefix = try! NSRegularExpression(
         pattern: #"(?i)^(?:(?:apt|apartment|unit|suite|ste)\.?(?:[\s#]+|(?=\d))|#\s*)(?=[a-z0-9])"#)
     private static let explicitSuffix = try! NSRegularExpression(
-        pattern: #"(?i)(?:[,\s]+(?:apt|apartment|unit|suite|ste)(?:\.?[\s#]+|\.?(?=\d))|[,\s]*#\s*)([a-z0-9][a-z0-9_-]*)$"#)
+        pattern: #"(?i)(?:[,\s]+(?:apt|apartment|unit|suite|ste)(?:\.?[\s#]+|\.?(?=\d))|[,\s]*#\s*)([a-z0-9][a-z0-9_-]*(?:\s+[a-z]|\s+\d+(?:/\d+)?|/\d+)?)$"#)
 
     private static func mayHavePrefix(_ key: String) -> Bool {
         key.first == "#" || key.hasPrefix("apt") || key.hasPrefix("apartment") ||
@@ -222,6 +225,18 @@ public struct QuickFinder: Sendable {
         if locality != nil && !index.exactLabels(trimmed).isEmpty {
             return lookup(trimmed, "", zip: raw.postalCode)
         }
+        let split = trimmed.lastIndex { $0.isWhitespace || $0 == "," }
+        let suffixToken = split.map { String(trimmed[trimmed.index(after: $0)...]) } ?? ""
+        let prefix = split.map { String(trimmed[..<$0]).trimmingCharacters(in: CharacterSet(charactersIn: " ,\t\r\n")) } ?? ""
+        let letter = suffixToken.count == 1 && suffixToken.allSatisfy(\.isLetter)
+        let isToken = (letter || suffixToken.contains(where: \.isNumber)) &&
+            suffixToken.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        let zipCanBeUnit = locality == nil && raw.postalCode == suffixToken
+        // Prioritize a whole name such as "Patio Homes Unit 3" before
+        // applying a suffix to it. Avoid splitting a true local ZIP.
+        if isToken, !prefix.isEmpty, !zipCanBeUnit, !index.exactLabels(prefix).isEmpty {
+            return lookup(prefix, suffixToken, zip: raw.postalCode)
+        }
         if let match = explicitSuffix.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
            let suffix = Range(match.range, in: trimmed), let value = Range(match.range(at: 1), in: trimmed) {
             var property = String(trimmed[..<suffix.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -235,6 +250,15 @@ public struct QuickFinder: Sendable {
                 }
                 property = String(property[..<part.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
             }
+            if !property.isEmpty, index.exactLabels(property).isEmpty {
+                let prior = index.resolver.resolve(property)
+                if !prior.unit.isEmpty, index.communitiesByAddressKey[LocalSearch.addressKey(prior.address)] != nil {
+                    guard LocalSearch.normalized(prior.unit) == LocalSearch.normalized(label) else {
+                        return Input(property: property, unit: label, matches: [], conflict: true)
+                    }
+                    property = prior.address
+                }
+            }
             // A marked five-digit unit is not a ZIP. A postal code in the
             // separately recognized city/state suffix still constrains the site.
             return lookup(property, label, zip: locality == nil ? nil : raw.postalCode)
@@ -247,13 +271,22 @@ public struct QuickFinder: Sendable {
         // Preserve numeric property names, house numbers and ZIPs before
         // considering a trailing token to be a shorthand unit.
         let whole = lookup(trimmed, "", zip: raw.postalCode)
-        guard whole.matches.isEmpty, raw.postalCode == nil || locality != nil,
-              let split = trimmed.lastIndex(where: { $0.isWhitespace || $0 == "," }) else { return whole }
-        let token = trimmed[trimmed.index(after: split)...]
-        let property = String(trimmed[..<split]).trimmingCharacters(in: CharacterSet(charactersIn: " ,\t\r\n"))
-        guard !property.isEmpty, token.contains(where: \.isNumber),
-              token.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else { return whole }
-        let shorthand = lookup(property, String(token), zip: raw.postalCode)
+        guard whole.matches.isEmpty, !prefix.isEmpty, isToken else { return whole }
+        if zipCanBeUnit {
+            // Some complexes have five-digit units such as 10304. Require
+            // a full property or street and an explicit tap on the result.
+            // Reserve Nevada ZIPs and never reinterpret an address locality.
+            guard !suffixToken.hasPrefix("89"), !suffixToken.hasPrefix("889"),
+                  !trimmed.contains(",") else { return whole }
+            var candidate = lookup(prefix, suffixToken, zip: nil)
+            guard candidate.exactStreet != nil || candidate.isLabel else { return whole }
+            candidate.possibleZIP = true
+            return candidate
+        }
+        guard raw.postalCode == nil || locality != nil else { return whole }
+        let shorthand = lookup(prefix, suffixToken, zip: raw.postalCode)
+        if letter, ["n", "s", "e", "w"].contains(suffixToken.lowercased()),
+           !shorthand.isLabel, shorthand.exactStreet == nil { return whole }
         return shorthand.matches.isEmpty ? whole : shorthand
     }
 }

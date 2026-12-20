@@ -268,6 +268,7 @@ final class QuickFinderTests: XCTestCase {
         var numbered = 0, populated = 0, colliding = 0, missing = 0, nameMisses = 0
         var samples: [Double] = []
         var streetChecks = 0, streetMisses = 0, wrongDirect = 0
+        var oneLineChecks = 0, oneLineMisses = 0
         for community in index.orderedCommunities {
             let byName = QuickFinder(address: community.name, index: index)
             if !byName.communities.contains(where: { $0.id == community.id }) || !byName.unit.isEmpty {
@@ -319,6 +320,22 @@ final class QuickFinderTests: XCTestCase {
                 }
             }
             let sample = expected[expected.count / 2]
+            // Test both paste formats with an actual printed label from
+            // each property. An explicit marker avoids a bare number that
+            // forms a valid property name or a postal code.
+            for source in [community.name, sample.address] {
+                let text = "\(source) #\(sample.unit)"
+                let typed = QuickFinder(address: text, index: index)
+                let narrowed = typed.loadIDs.isEmpty ?
+                    QuickFinder(address: text, selectedID: community.id, index: index) : typed
+                let found = narrowed.units(in: records)
+                oneLineChecks += 1
+                if !found.exact.contains(where: { $0.id == sample.id }) ||
+                    (found.direct != nil && found.direct?.id != sample.id) {
+                    oneLineMisses += 1
+                    if oneLineMisses <= 10 { print("Finder combined mismatch \(community.id), \(text)") }
+                }
+            }
             let before = Date()
             let address = QuickFinder(address: sample.address, unit: sample.unit, index: index)
             _ = address.units(in: records)
@@ -327,6 +344,9 @@ final class QuickFinderTests: XCTestCase {
         samples.sort()
         print("FINDER COVERAGE properties=\(index.orderedCommunities.count) populated=\(populated) numbered=\(numbered) multi=\(colliding) missing=\(missing) nameMisses=\(nameMisses)")
         print("FINDER STREET checks=\(streetChecks) missed=\(streetMisses) wrongDirect=\(wrongDirect)")
+        print("FINDER COMBINED checks=\(oneLineChecks) missed=\(oneLineMisses)")
+        XCTAssertEqual(oneLineMisses, 0)
+        XCTAssertEqual(oneLineChecks, populated * 2)
         XCTAssertEqual(streetMisses, 0)
         XCTAssertEqual(wrongDirect, 0)
         XCTAssertGreaterThan(numbered, 0)
