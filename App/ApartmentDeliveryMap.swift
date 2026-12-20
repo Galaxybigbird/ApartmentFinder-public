@@ -204,10 +204,10 @@ private struct ApartmentDeliveryMapScene: View {
                     coverageLabel
                     if !guides.isEmpty { Text(finding ? "Dashed line shows order" : "Dashed line: stop order only").font(.caption2) }
                     if pins.isEmpty {
-                        Text(!areas.isEmpty ? "Building areas only · unit location unknown" : community == nil ? "Community location not mapped" : "Community area · doors not mapped").font(.caption2)
+                        Text(areaDescription).font(.caption2)
                             .accessibilityIdentifier("mini.communityLocation")
                     }
-                    if showingPropertyForDistantUser && !finding {
+                    if showingPropertyForDistantUser && !finding && !lockerOnly {
                         Text(pins.isEmpty ? "You’re far from this community · showing community area" : "You’re far from this mini-route · showing apartment pins").font(.caption2)
                             .accessibilityIdentifier("mini.distantLocation")
                     }
@@ -348,8 +348,19 @@ private struct ApartmentDeliveryMapScene: View {
         }
     }
 
+    private var lockerOnly: Bool {
+        community == nil && areas.isEmpty && pins.isEmpty && locker?.status == .present && locker?.point != nil
+    }
+
+    private var areaDescription: String {
+        if !areas.isEmpty { return "Building areas only · unit location unknown" }
+        if lockerOnly { return "Locker only · unit location unknown" }
+        return community == nil ? "Community location not mapped" : "Community area · doors not mapped"
+    }
+
     private var propertyDescription: String {
         if !pins.isEmpty { return "Showing apartment pins" }
+        if lockerOnly { return "Showing locker location" }
         if !areas.isEmpty { return "Showing building areas" }
         return community == nil ? "Community location not mapped" : "Showing community area"
     }

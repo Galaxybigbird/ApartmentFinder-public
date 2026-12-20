@@ -1160,7 +1160,8 @@ final class AppStore: ObservableObject {
                                     corrections: personal.stopCorrections, personalCommunityIDs: personalCommunityIDs)
             // Fill missing community coordinates from mapped pin centroids (fixes 827 communities
             // whose catalog record omits lat/lon despite having 100-600+ mapped unit pins).
-            let byID = directory.communitiesByID
+            // A sourced locker is its own map annotation. Keep it out of the
+            // community centroid used for routing and automatic stop tracking.
             for i in plan.groups.indices where plan.groups[i].coordinate?.isValid != true {
                 let g = plan.groups[i]
                 let ids = [g.id, g.directoryCommunityID, g.legacyCommunityID].compactMap { $0 }
@@ -1175,11 +1176,7 @@ final class AppStore: ObservableObject {
                         let lat = pts.reduce(0.0) { $0 + $1.coordinate.latitude } / Double(pts.count)
                         let lon = pts.reduce(0.0) { $0 + $1.coordinate.longitude } / Double(pts.count)
                         plan.groups[i].coordinate = Coordinate(latitude: lat, longitude: lon)
-                        continue
                     }
-                }
-                if let lockerCoord = ids.compactMap({ byID[$0]?.digitalLocker?.point?.coordinate }).first(where: \.isValid) {
-                    plan.groups[i].coordinate = lockerCoord
                 }
             }
             return plan
