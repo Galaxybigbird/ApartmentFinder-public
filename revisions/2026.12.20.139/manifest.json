@@ -1,0 +1,29 @@
+{
+  "files": {
+    "public-catalog.json": {
+      "bytes": 7057464,
+      "compressedBytes": 719163,
+      "compressedSHA256": "8461e509a4046827219242000fbad61e56374598890797f62be60c6c6190e90e",
+      "encoding": "gzip",
+      "sha256": "272aa1be0f12c39880e54c558c931b86e14cc0e35b3ee637218a9533db59c331"
+    },
+    "public-locations.geojson": {
+      "bytes": 243061517,
+      "compressedBytes": 6154066,
+      "compressedSHA256": "c2c442a08c246ac6217be12b590ebb42fc7d8a9bea8dec7701eb7ed7794cd12f",
+      "encoding": "gzip",
+      "sha256": "2663d1f8329d2e3502e0ebff235362eeec94b8e0878d3459b8e0099028a12e2a"
+    },
+    "public-paths.geojson": {
+      "bytes": 8926,
+      "compressedBytes": 1001,
+      "compressedSHA256": "b9f7e9fa23d96d1d0bc3d4d6ac4962f896d0378c614c507fdd4c0736c8f8d51a",
+      "encoding": "gzip",
+      "sha256": "1aacf5de654e65de31a183daaff4b2515e0f0982409ed2057bf1731e81322b3b"
+    }
+  },
+  "packVersion": "2026.12.20.139",
+  "revision": "2026.12.20.139",
+  "schemaVersion": 2,
+  "sequence": 399
+}
