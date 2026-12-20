@@ -530,7 +530,7 @@ final class PublicCatalogUpdateTests: XCTestCase {
             PublicCatalogSupplement.filterIndexedPlaces(sel.placeStore.places(in: id), policy: policy, basePlaces: [])
         }
         let fpEnd = jetsamFootprintMB()
-        print(String(format: "ALL LIVE WAVE 36 CHECKS PASSED in %.2fs | final phys_footprint=%.1f MB peak=%.1f MB",
+        print(String(format: "LIVE WAVE 36 CHECKS finished in %.2fs | final phys_footprint=%.1f MB peak=%.1f MB",
                      Date().timeIntervalSince(t0), fpEnd.current, fpEnd.peak))
         XCTAssertLessThan(fpEnd.peak, 150.0, "Peak Jetsam physical footprint must stay under 150 MB")
     }

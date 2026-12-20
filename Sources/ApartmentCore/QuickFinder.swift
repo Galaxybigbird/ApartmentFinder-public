@@ -9,6 +9,7 @@ public struct QuickFinder: Sendable {
     public let communities: [Community]
     public let loadIDs: [String]
     private let streets: [String: Set<String>]
+    private let literalUnit: String
 
     public struct Units: Sendable {
         public let exact: [Place]
@@ -26,6 +27,7 @@ public struct QuickFinder: Sendable {
         let separate = Self.cleanUnit(unit)
         property = suggesting ? "" : input.property
         self.unit = separate.isEmpty ? input.unit : separate
+        literalUnit = LocalSearch.normalized(separate.isEmpty ? input.unit : unit)
         conflict = !separate.isEmpty && !input.unit.isEmpty &&
             LocalSearch.normalized(separate) != LocalSearch.normalized(input.unit)
         let matches: [Community]
@@ -65,20 +67,32 @@ public struct QuickFinder: Sendable {
     public func units(in places: [Place]) -> Units {
         guard !conflict, !loadIDs.isEmpty else { return .empty }
         let wanted = LocalSearch.normalized(unit)
-        var exact: [Place] = [], suggestions: [Place] = []
+        var exact: [Place] = [], alternate: [Place] = [], suggestions: [Place] = []
         var addressKeys: [String: String] = [:]
         var seen = Set<String>()
         for place in places where place.referenceKind == nil && loadIDs.contains(place.communityID) {
+            // Some properties also have group labels like building 72 or
+            // section D. They remain available in Map tools, never as doors.
+            guard place.kind == .unitPosition || place.kind == .door else { continue }
             let key = LocalSearch.normalized(place.unit)
-            guard !key.isEmpty, key.hasPrefix(wanted) else { continue }
+            guard !key.isEmpty else { continue }
+            let literal = key == literalUnit
+            let fallback = !wanted.isEmpty && (key == wanted ||
+                (Self.mayHavePrefix(key) && LocalSearch.normalized(Self.cleanUnit(key)) == wanted))
+            guard literal || fallback || key.hasPrefix(wanted) else { continue }
             if let allowed = streets[place.communityID] {
                 let street = addressKeys[place.address] ?? LocalSearch.addressKey(place.address)
                 addressKeys[place.address] = street
                 guard allowed.contains(street) else { continue }
             }
             guard seen.insert(place.id).inserted else { continue }
-            if key == wanted { exact.append(place) } else { suggestions.append(place) }
+            if literal { exact.append(place) }
+            else if fallback { alternate.append(place) }
+            else { suggestions.append(place) }
         }
+        // Prefer a printed label exactly as typed. El Parque, for example,
+        // has both “136” and “APT 136” at the same physical location.
+        if exact.isEmpty { exact = alternate }
         exact.sort(by: Self.precedes)
         suggestions.sort(by: Self.precedes)
         let direct = communities.count == 1 && exact.count == 1 && exact[0].identityUncertain != true
@@ -106,7 +120,12 @@ public struct QuickFinder: Sendable {
     private static let unitPrefix = try! NSRegularExpression(
         pattern: #"(?i)^(?:(?:apt|apartment|unit|suite|ste)\.?(?:[\s#]+|(?=\d))|#\s*)(?=[a-z0-9])"#)
     private static let explicitSuffix = try! NSRegularExpression(
-        pattern: #"(?i)(?:[,\s]+(?:apt|apartment|unit|suite|ste)(?:\.?[\s#]+|\.?(?=\d))|[,\s]*#\s*)([a-z0-9][a-z0-9-]*)$"#)
+        pattern: #"(?i)(?:[,\s]+(?:apt|apartment|unit|suite|ste)(?:\.?[\s#]+|\.?(?=\d))|[,\s]*#\s*)([a-z0-9][a-z0-9_-]*)$"#)
+
+    private static func mayHavePrefix(_ key: String) -> Bool {
+        key.first == "#" || key.hasPrefix("apt") || key.hasPrefix("apartment") ||
+            key.hasPrefix("unit") || key.hasPrefix("suite") || key.hasPrefix("ste")
+    }
 
     private static func cleanUnit(_ value: String) -> String {
         let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -164,7 +183,7 @@ public struct QuickFinder: Sendable {
         let token = trimmed[trimmed.index(after: split)...]
         let property = String(trimmed[..<split]).trimmingCharacters(in: CharacterSet(charactersIn: " ,\t\r\n"))
         guard !property.isEmpty, token.contains(where: \.isNumber),
-              token.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return whole }
+              token.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else { return whole }
         let shorthand = lookup(property, String(token), zip: nil)
         return shorthand.matches.isEmpty ? whole : shorthand
     }

@@ -180,6 +180,23 @@ final class QuickFinderTests: XCTestCase {
         XCTAssertEqual(q.units(in: records).direct?.id, "a")
     }
 
+    func testLiteralUnitSpellingsResolveToTheirOwnRecordsAndBuildingSummariesAreNotUnits() {
+        let printed = point("source", "APT 136")
+        let numeric = point("number", "136")
+        let display = find("", "APT 136", selected: "west")
+        XCTAssertEqual(display.units(in: [printed, numeric]).exact.map(\.id), ["source"])
+        XCTAssertEqual(display.units(in: [numeric]).direct?.id, "number")
+        XCTAssertEqual(find("Coral Ridge", "136").units(in: [printed]).direct?.id, "source")
+        XCTAssertEqual(find("Coral Ridge", "136").units(in: [printed, numeric]).exact.map(\.id), ["number"])
+        let variants = [point("x", "1_112"), point("y", "1-112"), point("z", "112")]
+        XCTAssertEqual(find("Coral Ridge 1_112").units(in: variants).direct?.id, "x")
+        XCTAssertEqual(find("Coral Ridge #1-112").units(in: variants).direct?.id, "y")
+        var section = point("section", "136")
+        section.kind = .building
+        XCTAssertTrue(display.units(in: [section]).rows.isEmpty)
+        XCTAssertEqual(display.units(in: [section, numeric]).direct?.id, "number")
+    }
+
     /// Called by the existing opt-in live feed benchmark. Walk one community
     /// at a time, just as the app does, without retaining a second valley index.
     static func checkLiveDirectory(_ index: FinderSearch.CommunityIndex,
@@ -187,6 +204,7 @@ final class QuickFinderTests: XCTestCase {
         let started = Date()
         var numbered = 0, populated = 0, colliding = 0, missing = 0, nameMisses = 0
         var samples: [Double] = []
+        var streetChecks = 0, streetMisses = 0, wrongDirect = 0
         for community in index.orderedCommunities {
             let byName = QuickFinder(address: community.name, index: index)
             if !byName.communities.contains(where: { $0.id == community.id }) || !byName.unit.isEmpty {
@@ -194,7 +212,10 @@ final class QuickFinderTests: XCTestCase {
                 if nameMisses < 5 { print("Finder name missed \(community.id)") }
             }
             let records = load(community.id)
-            let expected = records.filter { $0.referenceKind == nil && !LocalSearch.normalized($0.unit).isEmpty }
+            let expected = records.filter {
+                ($0.kind == .unitPosition || $0.kind == .door) &&
+                    $0.referenceKind == nil && !LocalSearch.normalized($0.unit).isEmpty
+            }
             guard !expected.isEmpty else { continue }
             populated += 1
             numbered += expected.count
@@ -217,6 +238,23 @@ final class QuickFinderTests: XCTestCase {
                 }
             }
 
+            for (street, streetRows) in Dictionary(grouping: expected, by: \.address) {
+                for (key, expectedAtStreet) in Dictionary(grouping: streetRows, by: { LocalSearch.normalized($0.unit) }) {
+                    streetChecks += 1
+                    let typed = QuickFinder(address: street, unit: key, index: index)
+                    let scoped = typed.loadIDs.isEmpty ?
+                        QuickFinder(address: street, unit: key, selectedID: community.id, index: index) : typed
+                    let result = scoped.units(in: records)
+                    let targets = Set(expectedAtStreet.map(\.id))
+                    if !targets.isSubset(of: Set(result.exact.map(\.id))) {
+                        streetMisses += 1
+                        if streetMisses <= 8 { print("Finder street mismatch \(community.id), \(street), \(key)") }
+                    }
+                    if let direct = result.direct, !targets.contains(direct.id) {
+                        wrongDirect += 1
+                    }
+                }
+            }
             let sample = expected[expected.count / 2]
             let before = Date()
             let address = QuickFinder(address: sample.address, unit: sample.unit, index: index)
@@ -225,6 +263,9 @@ final class QuickFinderTests: XCTestCase {
         }
         samples.sort()
         print("FINDER COVERAGE properties=\(index.orderedCommunities.count) populated=\(populated) numbered=\(numbered) multi=\(colliding) missing=\(missing) nameMisses=\(nameMisses)")
+        print("FINDER STREET checks=\(streetChecks) missed=\(streetMisses) wrongDirect=\(wrongDirect)")
+        XCTAssertEqual(streetMisses, 0)
+        XCTAssertEqual(wrongDirect, 0)
         XCTAssertGreaterThan(numbered, 0)
         XCTAssertEqual(missing, 0)
         XCTAssertEqual(nameMisses, 0)
