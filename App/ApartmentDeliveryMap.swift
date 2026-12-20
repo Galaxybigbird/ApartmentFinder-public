@@ -136,10 +136,10 @@ struct FinderPinMap: View {
 
     var body: some View {
         let points = places.enumerated().map { index, place -> NativeDeliveryMap.Pin in
-            let checked = place.verification == .fieldVerified && place.kind == .door && place.identityUncertain != true
+            let checked = place.isCheckedFinderDoor
             return .init(id: place.id, stopID: place.id, placeID: place.id, coordinate: place.coordinate,
                 sequenceID: index + 1, sequence: places.count == 1 ? "" : String(index + 1),
-                unit: place.unit, building: place.building, status: place.pinEvidenceLabel,
+                unit: place.unit, building: place.building, status: place.finderEvidenceTitle,
                 ready: checked, completed: false, selected: selected.id == place.id,
                 estimated: place.verification == .estimated || place.identityUncertain == true, referenceLabel: nil,
                 radius: place.mapHighlightRadius(ready: checked), frontage: place.entranceSideEstimate?.frontage ?? [])
@@ -278,6 +278,7 @@ private struct ApartmentDeliveryMapScene: View {
                 #endif
             })
         map.guides = guides
+        map.arrangesFinderLabels = finding
         map.cameraCommand = cameraCommand
         if following.isFollowing && !following.hasUserChosenZoom {
             map.automaticFitRadius = following.automaticRadius

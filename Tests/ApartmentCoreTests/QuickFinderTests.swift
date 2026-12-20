@@ -58,6 +58,11 @@ final class QuickFinderTests: XCTestCase {
         XCTAssertTrue(q.conflict)
         XCTAssertTrue(q.units(in: [point("a", "0105"), point("b", "105")]).rows.isEmpty)
         XCTAssertTrue(find("Coral Ridge 105", "106").conflict)
+        XCTAssertTrue(find("7380 W Russell Rd #105 Apt 106").conflict)
+        XCTAssertTrue(find("Coral Ridge #0105 #105").conflict)
+        XCTAssertEqual(find("7380 W Russell Rd #105 Apt 105").units(in: [point("a", "105")]).direct?.id, "a")
+        XCTAssertEqual(find("Coral Ridge 105, Las Vegas NV 89118").units(in: [point("a", "105")]).direct?.id, "a")
+        XCTAssertTrue(find("Coral Ridge 105, Las Vegas NV 89014").communities.isEmpty)
         XCTAssertFalse(find("Coral Ridge A-7", "a-7").conflict)
         XCTAssertTrue(find("Coral Ridge", "105", selected: "missing").communities.isEmpty)
     }
@@ -158,6 +163,10 @@ final class QuickFinderTests: XCTestCase {
         let records = [point("north", "203"), point("south", "203", street: "7340 W Russell Rd")]
         let street = find("7340", "203", selected: "west")
         XCTAssertEqual(street.units(in: records).direct?.id, "south")
+        XCTAssertEqual(street.displayAddress(for: west), "7340 West Russell Road")
+        XCTAssertEqual(find("7340 W Russell Rd").displayAddress(for: west), "7340 West Russell Road")
+        XCTAssertEqual(find("7340 West Russell Road", "203").units(in: records).direct?.id, "south")
+        XCTAssertEqual(find("Coral Ridge", "203").displayAddress(for: west), west.address)
         let name = find("", "203", selected: "west")
         XCTAssertEqual(name.units(in: records).exact.count, 2)
         XCTAssertNil(name.units(in: records).direct)
@@ -195,6 +204,28 @@ final class QuickFinderTests: XCTestCase {
         section.kind = .building
         XCTAssertTrue(display.units(in: [section]).rows.isEmpty)
         XCTAssertEqual(display.units(in: [section, numeric]).direct?.id, "number")
+    }
+
+    func testRouteShortcutsSelectTheDisplayedUnitEvenWhenItIsNotNext() {
+        let first = DeliveryStop(id: "first", sequence: 2, address: west.address, unit: "2066")
+        let second = DeliveryStop(id: "second", sequence: 3, address: west.address, unit: "2137")
+        var done = DeliveryStop(id: "done", sequence: 4, address: west.address, unit: "2138")
+        done.completed = true
+        let other = DeliveryStop(id: "other", sequence: 5, address: east.address, unit: "213")
+        let groups = [ApartmentGroup(id: "west", name: west.name, address: west.address,
+                                     coordinate: nil, stops: [first, second, done]),
+                      ApartmentGroup(id: "east", name: east.name, address: east.address,
+                                     coordinate: nil, stops: [other])]
+        let empty = QuickFinder.routeChoices(in: groups, unit: "")
+        XCTAssertEqual(empty.map(\.groupID), ["west", "east"])
+        XCTAssertTrue(empty.allSatisfy { $0.stopID == nil })
+        let candidates = QuickFinder.routeChoices(in: groups, unit: "#213")
+        XCTAssertEqual(candidates.compactMap(\.stopID), ["other", "second"])
+        XCTAssertEqual(candidates.last?.groupID, "west")
+        XCTAssertEqual(QuickFinder.routeChoices(in: groups, unit: "2137").first?.stopID, second.id)
+        XCTAssertTrue(QuickFinder.routeChoices(in: groups, unit: "2138").isEmpty)
+        XCTAssertTrue(QuickFinder.routeChoices(in: groups, unit: "02137").isEmpty)
+        XCTAssertEqual(groups[0].nextStop?.id, first.id)
     }
 
     /// Called by the existing opt-in live feed benchmark. Walk one community

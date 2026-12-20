@@ -8,6 +8,7 @@ struct QuickFinderView: View {
     let location: LocationService
     let navigation: LocalNavigation
     @Binding var offline: Bool
+    @Binding var recentPins: [Place]
     @Environment(\.dismiss) private var dismiss
     private enum Field { case propertyName, unit }
     @FocusState private var focus: Field?
@@ -131,7 +132,7 @@ struct QuickFinderView: View {
             if let selected {
                 HStack(spacing: 12) {
                     Image(systemName: "building.2.fill").foregroundStyle(.teal).frame(width: 22)
-                    propertyLabel(selected)
+                    propertyLabel(selected, query: current?.query)
                     Spacer(minLength: 0)
                     if !addingUnit {
                         Button("Change") { changeProperty() }
@@ -189,45 +190,64 @@ struct QuickFinderView: View {
         .accessibilityLabel(title).accessibilityIdentifier(id)
     }
 
-    private func propertyLabel(_ community: Community) -> some View {
+    private func propertyLabel(_ community: Community, query: QuickFinder?) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(community.name).font(.headline).foregroundStyle(.primary)
-            Text([community.address, community.zip].filter { !$0.isEmpty }.joined(separator: " · "))
+            Text([query?.displayAddress(for: community) ?? community.address, community.zip].filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.subheadline).foregroundStyle(.secondary)
         }.fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var shortcuts: some View {
         let typed = LocalSearch.normalized(unit)
-        let groups = store.apartmentPlan.groups.filter { group in
-            group.stops.contains { stop in
-                !stop.completed && (typed.isEmpty || LocalSearch.normalized(stop.unit).hasPrefix(typed))
+        let choices = QuickFinder.routeChoices(in: store.apartmentPlan.groups, unit: unit)
+        if typed.isEmpty && !recentPins.isEmpty {
+            Section {
+                ForEach(recentPins) { pin in
+                    Button { open(pin) } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Unit \(pin.unit) · \(store.community(id: pin.communityID)?.name ?? pin.address)")
+                                    .font(.subheadline.weight(.semibold)).lineLimit(2)
+                                Text(pin.address).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+                        }.frame(minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("finder.recent.\(pin.id)")
+                }
+            } header: {
+                HStack {
+                    Text("Recent")
+                    Spacer()
+                    Button("Clear") { recentPins.removeAll() }
+                        .accessibilityLabel("Clear recent searches")
+                        .accessibilityIdentifier("finder.clearHistory")
+                        .frame(minHeight: 44)
+                }
             }
         }
-        if !groups.isEmpty {
+        if !choices.isEmpty {
             Section("On your route") {
-                ForEach(groups) { group in
-                    let stops = group.stops.filter {
-                        !$0.completed && (typed.isEmpty || LocalSearch.normalized($0.unit).hasPrefix(typed))
-                    }
-                    let exact = stops.filter { LocalSearch.normalized($0.unit) == typed }
-                    let initial = !typed.isEmpty && exact.count == 1 ? exact.first?.id : nil
+                ForEach(choices) { choice in
                     NavigationLink {
-                        ApartmentMiniRouteView(store: store, location: location, groupID: group.id,
-                                               startActive: true, initialStopID: initial)
+                        ApartmentMiniRouteView(store: store, location: location, groupID: choice.groupID,
+                                               startActive: true, initialStopID: choice.stopID)
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
                                 .foregroundStyle(.teal)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(group.name).font(.headline)
-                                Text(group.address).font(.subheadline).foregroundStyle(.secondary)
-                                Text(stops.prefix(5).map { "#\($0.unit)" }.joined(separator: "  "))
-                                    .font(.caption.weight(.medium)).monospacedDigit()
+                                Text(choice.name).font(.headline)
+                                Text(choice.address).font(.subheadline).foregroundStyle(.secondary)
+                                if !choice.detail.isEmpty {
+                                    Text(choice.detail).font(.caption.weight(.medium)).monospacedDigit()
+                                }
                             }
                         }.padding(.vertical, 3)
                     }
-                    .accessibilityIdentifier("finder.route.\(group.id)")
+                    .accessibilityIdentifier("finder.route.\(choice.id)")
                 }
             }
         }
@@ -240,7 +260,7 @@ struct QuickFinderView: View {
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }.accessibilityIdentifier("finder.browse")
         } footer: {
-            if groups.isEmpty {
+            if choices.isEmpty && (recentPins.isEmpty || !typed.isEmpty) {
                 Text(typed.isEmpty ? "Try “Tuscano 2066” or paste a full address." : "Enter an apartment name or street above.")
                     .font(.subheadline)
             }
@@ -290,7 +310,7 @@ struct QuickFinderView: View {
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "building.2").foregroundStyle(.teal)
-                                propertyLabel(community)
+                                propertyLabel(community, query: query)
                                 Spacer(minLength: 0)
                                 Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
                             }.padding(.vertical, 5).contentShape(Rectangle())
@@ -312,9 +332,11 @@ struct QuickFinderView: View {
                 if showProperty, let site = store.community(id: place.communityID) {
                     Text(site.name).font(.subheadline)
                 }
-                Text(place.address).font(.subheadline).foregroundStyle(.secondary)
+                if showProperty || place.address != selected.map({ current?.query.displayAddress(for: $0) ?? $0.address }) {
+                    Text(place.address).font(.subheadline).foregroundStyle(.secondary)
+                }
                 if place.identityUncertain == true {
-                    Text("Check unit and building").font(.caption.bold()).foregroundStyle(.orange)
+                    Text(place.finderEvidenceTitle).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 0)
@@ -385,6 +407,7 @@ struct QuickFinderView: View {
     private func open(_ place: Place) {
         pendingSubmit = nil
         focus = nil
+        recentPins = [place] + Array(recentPins.filter { $0.id != place.id }.prefix(2))
         if addingUnit && preview.first?.communityID == place.communityID {
             if !preview.contains(where: { $0.id == place.id }) { preview.append(place) }
         } else {
@@ -420,6 +443,10 @@ struct QuickFinderView: View {
 extension Place {
     var isCheckedFinderDoor: Bool {
         kind == .door && verification == .fieldVerified && identityUncertain != true
+    }
+    var finderEvidenceTitle: String {
+        guard identityUncertain == true else { return pinEvidenceLabel }
+        return verification == .estimated ? "Estimated · Check unit and building" : "Check unit and building"
     }
     var finderUnitTitle: String {
         ["Unit \(unit)", building.isEmpty ? nil : "Bldg \(building)", floor.isEmpty ? nil : "Floor \(floor)"]

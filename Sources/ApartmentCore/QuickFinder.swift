@@ -22,14 +22,18 @@ public struct QuickFinder: Sendable {
 
     public init(address: String, unit: String = "", selectedID: String? = nil,
                 index: FinderSearch.CommunityIndex) {
-        let input = Self.parse(address, index: index)
+        // Foundation regular expressions and address normalization create
+        // short-lived Objective-C objects. Drain them with each query, even
+        // when the caller runs many lookups on one background task.
+        let (input, separate) = withAutoreleasePool {
+            (Self.parse(address, index: index), Self.cleanUnit(unit))
+        }
         let suggesting = input.matches.isEmpty && input.unit.isEmpty && unit.isEmpty && selectedID == nil
-        let separate = Self.cleanUnit(unit)
         property = suggesting ? "" : input.property
         self.unit = separate.isEmpty ? input.unit : separate
         literalUnit = LocalSearch.normalized(separate.isEmpty ? input.unit : unit)
-        conflict = !separate.isEmpty && !input.unit.isEmpty &&
-            LocalSearch.normalized(separate) != LocalSearch.normalized(input.unit)
+        conflict = input.conflict || (!separate.isEmpty && !input.unit.isEmpty &&
+            LocalSearch.normalized(separate) != LocalSearch.normalized(input.unit))
         let matches: [Community]
         if let selectedID {
             matches = input.property.isEmpty ? [index.communitiesByID[selectedID]].compactMap { $0 }
@@ -43,9 +47,9 @@ public struct QuickFinder: Sendable {
         let fetch = !suggesting && !conflict && (selectedID != nil || (!self.unit.isEmpty && matches.count <= 4))
         loadIDs = fetch ? matches.map(\.id) : []
 
-        let query = FinderSearch.Query(input.property)
+        lazy var query = FinderSearch.Query(input.property)
         var restrictions: [String: Set<String>] = [:]
-        for id in loadIDs {
+        for id in input.exactStreet == nil ? loadIDs : matches.map(\.id) {
             guard let community = index.communitiesByID[id] else { continue }
             if let streetKey = input.exactStreet {
                 restrictions[id] = [streetKey]
@@ -62,6 +66,15 @@ public struct QuickFinder: Sendable {
             }
         }
         streets = restrictions
+    }
+
+    /// Show the address that narrowed the search when the property has
+    /// multiple streets. Keep the primary address for a property-wide query.
+    public func displayAddress(for community: Community) -> String {
+        guard let allowed = streets[community.id], allowed.count == 1, let key = allowed.first else {
+            return community.address
+        }
+        return community.matchingAddresses.first { LocalSearch.addressKey($0) == key } ?? community.address
     }
 
     public func units(in places: [Place]) -> Units {
@@ -109,12 +122,48 @@ public struct QuickFinder: Sendable {
         return lhs.id < rhs.id
     }
 
+    public struct RouteChoice: Identifiable, Sendable {
+        public let groupID: String
+        public let stopID: String?
+        public let name: String
+        public let address: String
+        public let detail: String
+        public var id: String { groupID + "|" + (stopID ?? "") }
+    }
+
+    /// Each displayed unit is linked to that stop. A partial match in a group
+    /// must not open the first unrelated delivery in the queue.
+    public static func routeChoices(in groups: [ApartmentGroup], unit: String) -> [RouteChoice] {
+        let key = LocalSearch.normalized(cleanUnit(unit))
+        var exact: [RouteChoice] = [], prefix: [RouteChoice] = []
+        for group in groups {
+            let pending = group.stops.filter { !$0.completed }
+            guard !pending.isEmpty else { continue }
+            if key.isEmpty {
+                let summary = pending.lazy.filter { !$0.unit.isEmpty }.prefix(4)
+                    .map { "#\($0.unit)" }.joined(separator: "  ")
+                exact.append(RouteChoice(groupID: group.id, stopID: nil, name: group.name,
+                                         address: group.address, detail: summary))
+            } else {
+                for stop in pending {
+                    let candidate = LocalSearch.normalized(cleanUnit(stop.unit))
+                    guard candidate.hasPrefix(key) else { continue }
+                    let item = RouteChoice(groupID: group.id, stopID: stop.id, name: group.name,
+                                           address: stop.address, detail: "Unit \(stop.unit) · Stop \(stop.sequenceLabel)")
+                    if candidate == key { exact.append(item) } else { prefix.append(item) }
+                }
+            }
+        }
+        return exact + prefix
+    }
+
     private struct Input {
         var property: String
         var unit: String
         var matches: [Community]
         var exactStreet: String?
         var isLabel = false
+        var conflict = false
     }
 
     private static let unitPrefix = try! NSRegularExpression(
@@ -129,12 +178,23 @@ public struct QuickFinder: Sendable {
 
     private static func cleanUnit(_ value: String) -> String {
         let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard mayHavePrefix(LocalSearch.normalized(text)) else { return text }
         return unitPrefix.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text),
                                                    withTemplate: "")
     }
 
     private static func parse(_ address: String, index: FinderSearch.CommunityIndex) -> Input {
         let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return Input(property: "", unit: "", matches: []) }
+        let names = index.exactLabels(text)
+        if !names.isEmpty { return Input(property: text, unit: "", matches: names, isLabel: true) }
+        // Already-canonical streets need no ZIP or suffix inference.
+        if index.knownAddressSet.contains(text) {
+            let key = LocalSearch.addressKey(text)
+            if let sites = index.communitiesByAddressKey[key] {
+                return Input(property: text, unit: "", matches: sites, exactStreet: key)
+            }
+        }
         let raw = FinderSearch.Query(text)
         guard !raw.terms.isEmpty || raw.postalCode != nil else {
             return Input(property: text, unit: "", matches: [])
@@ -159,16 +219,25 @@ public struct QuickFinder: Sendable {
             let matches = property.isEmpty ? [] : index.matching(withZIP)
             return Input(property: withZIP, unit: unit, matches: matches)
         }
-        let exactNames = index.exactLabels(text)
-        if !exactNames.isEmpty {
-            return Input(property: text, unit: "", matches: exactNames, isLabel: true)
+        if locality != nil && !index.exactLabels(trimmed).isEmpty {
+            return lookup(trimmed, "", zip: raw.postalCode)
         }
         if let match = explicitSuffix.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
            let suffix = Range(match.range, in: trimmed), let value = Range(match.range(at: 1), in: trimmed) {
-            let property = String(trimmed[..<suffix.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            var property = String(trimmed[..<suffix.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = String(trimmed[value])
+            if index.exactLabels(property).isEmpty,
+               let repeated = explicitSuffix.firstMatch(in: property, range: NSRange(property.startIndex..., in: property)),
+               let previous = Range(repeated.range(at: 1), in: property),
+               let part = Range(repeated.range, in: property) {
+                guard LocalSearch.normalized(String(property[previous])) == LocalSearch.normalized(label) else {
+                    return Input(property: property, unit: label, matches: [], conflict: true)
+                }
+                property = String(property[..<part.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             // A marked five-digit unit is not a ZIP. A postal code in the
             // separately recognized city/state suffix still constrains the site.
-            return lookup(property, String(trimmed[value]), zip: locality == nil ? nil : raw.postalCode)
+            return lookup(property, label, zip: locality == nil ? nil : raw.postalCode)
         }
         let resolved = index.resolver.resolve(text)
         if !resolved.unit.isEmpty, resolved.unit.contains(where: \.isNumber),
@@ -178,13 +247,13 @@ public struct QuickFinder: Sendable {
         // Preserve numeric property names, house numbers and ZIPs before
         // considering a trailing token to be a shorthand unit.
         let whole = lookup(trimmed, "", zip: raw.postalCode)
-        guard whole.matches.isEmpty, raw.postalCode == nil,
+        guard whole.matches.isEmpty, raw.postalCode == nil || locality != nil,
               let split = trimmed.lastIndex(where: { $0.isWhitespace || $0 == "," }) else { return whole }
         let token = trimmed[trimmed.index(after: split)...]
         let property = String(trimmed[..<split]).trimmingCharacters(in: CharacterSet(charactersIn: " ,\t\r\n"))
         guard !property.isEmpty, token.contains(where: \.isNumber),
               token.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else { return whole }
-        let shorthand = lookup(property, String(token), zip: nil)
+        let shorthand = lookup(property, String(token), zip: raw.postalCode)
         return shorthand.matches.isEmpty ? whole : shorthand
     }
 }

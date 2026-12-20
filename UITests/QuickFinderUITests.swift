@@ -16,7 +16,7 @@ final class QuickFinderUITests: XCTestCase {
     }
 
     override func tearDown() {
-        if testRun?.hasSucceeded == false { capture("Failure") }
+        if (testRun?.totalFailureCount ?? 0) > 0 { capture("Failure") }
         app.terminate()
         super.tearDown()
     }
@@ -83,6 +83,14 @@ final class QuickFinderUITests: XCTestCase {
         tap(app.buttons["finder.pin.done"])
         XCTAssertTrue(app.buttons["apartments.finder"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["apartment.tuscano"].exists)
+        open()
+        let recent = app.buttons["finder.recent." + pin66]
+        tap(recent)
+        assertPin(pin66, unit: "2066")
+        tap(app.buttons["finder.pin.done"])
+        open()
+        tap(app.buttons["finder.clearHistory"])
+        XCTAssertTrue(recent.waitForNonExistence(timeout: 5))
     }
 
     func testPropertyFirstThenAddAnotherUnitWithoutChangingManifest() {
@@ -99,7 +107,16 @@ final class QuickFinderUITests: XCTestCase {
         unit.typeText("2067")
         tap(app.buttons["finder.result." + pin67])
         assertPin(pin67, unit: "2067", sequence: 2)
-        XCTAssertTrue(app.buttons["mini.pin.1." + pin66].exists)
+        let left = app.buttons["mini.pin.1." + pin66]
+        let right = app.buttons["mini.pin.2." + pin67]
+        XCTAssertTrue(left.exists && right.exists)
+        // These adjacent pins projected almost on top of each other. Only the
+        // label may move away from the geographically fixed anchor.
+        let separated = NSPredicate { _, _ in
+            let a = left.frame, b = right.frame
+            return abs(a.midX - b.midX) >= min(a.width, b.width) * 0.72 || abs(a.midY - b.midY) >= 36
+        }
+        wait(for: [expectation(for: separated, evaluatedWith: left)], timeout: 6)
         tap(app.buttons["finder.pin.unit." + pin66])
         assertPin(pin66, unit: "2066")
         capture("MiniRoute")

@@ -86,7 +86,8 @@ struct ApartmentMiniRouteView: View {
             guard !routeInitialized else { return }
             routeInitialized = true
             if startActive, let group {
-                if let initialStopID, group.stops.contains(where: { $0.id == initialStopID }) {
+                if let initialStopID {
+                    guard group.stops.contains(where: { $0.id == initialStopID }) else { return }
                     selection.select(initialStopID)
                 } else {
                     selection.select(group.nextStop?.id, followingQueue: true)

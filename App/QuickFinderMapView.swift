@@ -14,7 +14,9 @@ struct QuickFinderMapView: View {
     @State private var editing: Place?
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    private struct StopLink: Identifiable {
+    @State private var route: StopLink?
+
+    private struct StopLink: Identifiable, Hashable {
         let group: String
         let stop: DeliveryStop
         var id: String { stop.id }
@@ -88,6 +90,10 @@ struct QuickFinderMapView: View {
             .layoutPriority(1)
         }
         .background(Color(.systemBackground))
+        .navigationDestination(item: $route) { link in
+            ApartmentMiniRouteView(store: store, location: location, groupID: link.group,
+                                   startActive: true, initialStopID: link.stop.id)
+        }
         .sheet(item: $editing) { PinEditor(store: store, location: location, place: $0, offline: offline) }
         .fullScreenCover(isPresented: $showingTools) {
             FinderView(store: store, location: location, navigation: navigation, offline: $offline,
@@ -118,7 +124,7 @@ struct QuickFinderMapView: View {
                 }
                 .accessibilityLabel("Pin options").accessibilityIdentifier("finder.pin.options")
             }
-            Label(place.identityUncertain == true ? "Check unit and building" : place.pinEvidenceLabel,
+            Label(place.finderEvidenceTitle,
                   systemImage: place.isCheckedFinderDoor ? "checkmark.seal.fill" : "mappin.and.ellipse")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(place.isCheckedFinderDoor ? Color.teal : Color.primary)
@@ -145,10 +151,7 @@ struct QuickFinderMapView: View {
     }
 
     private func linkButton(_ link: StopLink) -> some View {
-        NavigationLink {
-            ApartmentMiniRouteView(store: store, location: location, groupID: link.group,
-                                   startActive: true, initialStopID: link.stop.id)
-        } label: {
+        Button { route = link } label: {
             Label("Mini Route · \(link.stop.sequenceLabel)", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
                 .frame(maxWidth: .infinity, minHeight: 30)
         }

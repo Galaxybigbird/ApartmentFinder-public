@@ -14,6 +14,8 @@ struct RootView: View {
     @State private var selectedTab = RootTab.apartments
     @State private var importingPack = false
     @State private var showingFinder = false
+    // Session-only history. Never write unit lookups to disk or the public catalog.
+    @State private var recentFinderPins: [Place] = []
     @Environment(\.scenePhase) private var scenePhase
     private enum RootTab: Hashable { case apartments, tracker }
     var body: some View {
@@ -66,9 +68,15 @@ struct RootView: View {
             shiftTracker.syncWithActiveManifest(autoGeocode: true)
         }
         .onChange(of: store.publicCatalogDataRevision) { _, _ in
+            recentFinderPins.removeAll()
             shiftTracker.syncWithActiveManifest(autoGeocode: false)
         }
-        .onChange(of: store.packRevision) { _, _ in finderNavigation.clearPreview(); location.endNavigation() }
+        .onChange(of: store.packRevision) { _, _ in
+            recentFinderPins.removeAll()
+            finderNavigation.clearPreview()
+            location.endNavigation()
+        }
+        .onChange(of: store.personal.places) { _, _ in recentFinderPins.removeAll() }
         .onChange(of: imports.error) { _, message in if let message { store.errorMessage = message; imports.error = nil } }
         #if DEBUG
         .onAppear { SyntheticUIDiagnostics.rootAppeared(store: store, imports: imports, phase: scenePhase) }
@@ -76,7 +84,8 @@ struct RootView: View {
         .onChange(of: importingPack) { _, requested in SyntheticUIDiagnostics.packPickerChanged(requested) }
         #endif
         .sheet(isPresented: $showingFinder) {
-            QuickFinderView(store: store, location: location, navigation: finderNavigation, offline: $offline)
+            QuickFinderView(store: store, location: location, navigation: finderNavigation,
+                            offline: $offline, recentPins: $recentFinderPins)
         }
         .sheet(item: $imports.request) { request in
             ManifestImportView(

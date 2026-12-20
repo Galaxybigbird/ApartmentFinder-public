@@ -35,6 +35,7 @@ struct NativeDeliveryMap: UIViewRepresentable {
     let userMoved: (Double) -> Void
     let cameraSettled: (MKMapView) -> Void
     var guides: [[Coordinate]] = []
+    var arrangesFinderLabels = false
     var cameraCommand: UInt64 = 0
     var automaticFitRadius: Double? = nil
     var selectLocker: (() -> Void)? = nil
@@ -86,7 +87,7 @@ struct NativeDeliveryMap: UIViewRepresentable {
             canShowCallout = false
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-        func configure(content: AnyView, bottomAnchored: Bool) {
+        func configure(content: AnyView, bottomAnchored: Bool, side: DeliveryMapPin.LabelSide = .center) {
             setContentRotation(0)
             host.rootView = content
             let size = host.sizeThatFits(in: CGSize(width: 320, height: 160))
@@ -95,7 +96,7 @@ struct NativeDeliveryMap: UIViewRepresentable {
             // Avoid invalidating MapKit's placement when only the content changes.
             if bounds.size != measuredSize { bounds.size = measuredSize }
             if host.view.frame != bounds { host.view.frame = bounds }
-            let offset = CGPoint(x: 0, y: bottomAnchored ? -bounds.height / 2 : 0)
+            let offset = bottomAnchored ? side.centerOffset(for: bounds.size) : .zero
             if centerOffset != offset { centerOffset = offset }
         }
         func setContentRotation(_ angle: Double) {
@@ -120,6 +121,7 @@ struct NativeDeliveryMap: UIViewRepresentable {
         var parent: NativeDeliveryMap
         private var annotations: [String: Annotation] = [:]
         private var previousPins: [Pin] = []
+        private var labelSides: [String: DeliveryMapPin.LabelSide] = [:]
         private var previousAreas: [Place] = []
         private var previousCommunity: Coordinate?
         private var previousLocker: DigitalLockerEvidence?
@@ -167,7 +169,8 @@ struct NativeDeliveryMap: UIViewRepresentable {
                     ? MKHybridMapConfiguration(elevationStyle: .flat)
                     : MKStandardMapConfiguration(elevationStyle: .flat)
             }
-            if previousPins != model.pins || previousAreas != model.areas ||
+            let pinsChanged = previousPins != model.pins
+            if pinsChanged || previousAreas != model.areas ||
                 previousCommunity != model.community || previousLocker != model.locker {
                 synchronizeAnnotations(view)
                 synchronizeOverlays(view)
@@ -204,7 +207,44 @@ struct NativeDeliveryMap: UIViewRepresentable {
                 view.removeAnnotation(removed)
             }
             applyCamera(view)
+            if pinsChanged { arrangeFinderLabels(in: view) }
             updateDirection(view)
+        }
+
+        /// Keep neighboring Finder labels legible at the current zoom and
+        /// heading. Reposition the hosting view only, never the coordinates.
+        private func arrangeFinderLabels(in view: MKMapView) {
+            guard parent.arrangesFinderLabels, parent.pins.count > 1,
+                  view.bounds.width > 0, view.bounds.height > 0 else { return }
+            var sides: [String: DeliveryMapPin.LabelSide] = [:]
+            let points = parent.pins.map { view.convert($0.coordinate.cl, toPointTo: view) }
+            let order = parent.pins.indices.sorted { a, b in
+                if parent.pins[a].selected != parent.pins[b].selected { return parent.pins[a].selected }
+                return a < b
+            }
+            for a in order {
+                let first = parent.pins[a].id
+                guard sides[first] == nil, view.bounds.contains(points[a]) else { continue }
+                var neighbor: Int?
+                var nearest = CGFloat.infinity
+                for b in order where b != a && sides[parent.pins[b].id] == nil {
+                    let dx = abs(points[a].x - points[b].x), dy = abs(points[a].y - points[b].y)
+                    guard dx < 112, dy < 42, view.bounds.contains(points[b]) else { continue }
+                    let cost = dx * dx + dy * dy
+                    if cost < nearest { nearest = cost; neighbor = b }
+                }
+                guard let b = neighbor else { continue }
+                let left = points[a].x == points[b].x ? a < b : points[a].x < points[b].x
+                sides[first] = left ? .left : .right
+                sides[parent.pins[b].id] = left ? .right : .left
+            }
+            guard sides != labelSides else { return }
+            let previous = labelSides
+            labelSides = sides
+            for id in Set(previous.keys).union(sides.keys) where previous[id] != sides[id] {
+                guard let annotation = annotations[id], let marker = view.view(for: annotation) as? PinView else { continue }
+                configure(marker, annotation: annotation)
+            }
         }
 
         private func synchronizeAnnotations(_ view: MKMapView) {
@@ -364,19 +404,20 @@ struct NativeDeliveryMap: UIViewRepresentable {
             view.isEnabled = annotation.id != "user"
             if let pin = annotation.pin {
                 let color: Color = pin.completed ? .gray : pin.ready ? .teal : .orange
+                let side = labelSides[pin.id] ?? .center
                 var content = AnyView(DeliveryMapPin(sequence: pin.sequence, unit: pin.unit, building: pin.building,
-                    color: color, selected: pin.selected, estimated: pin.estimated, referenceLabel: pin.referenceLabel))
+                    color: color, selected: pin.selected, estimated: pin.estimated, referenceLabel: pin.referenceLabel, side: side))
                 #if DEBUG && targetEnvironment(simulator)
                 if SyntheticPinHostProbe.enabled && pin.placeID == "fictional-position-4102" {
                     content = AnyView(content.background { SyntheticPinHostProbe { [weak self] in self?.parent.pinHostSnapshot?($0) } })
                 }
                 #endif
-                view.configure(content: content, bottomAnchored: true)
+                view.configure(content: content, bottomAnchored: true, side: side)
                 view.zPriority = pin.selected ? .max : .defaultUnselected
                 view.accessibilityIdentifier = "mini.pin.\(pin.sequenceID).\(pin.placeID)"
-                let sequence = pin.sequence.isEmpty ? "" : "Stop \(pin.sequence), "
+                let title = pin.sequence.isEmpty ? "Unit \(pin.unit)" : "Stop \(pin.sequence), unit \(pin.unit)"
                 let building = pin.building.isEmpty ? "" : ", building \(pin.building)"
-                view.accessibilityLabel = "\(sequence)Unit \(pin.unit)\(building), \(pin.status)"
+                view.accessibilityLabel = "\(title)\(building), \(pin.status)"
             } else if let locker = annotation.locker {
                 view.configure(content: AnyView(DigitalLockerMapPin(evidence: locker)), bottomAnchored: true)
                 view.accessibilityIdentifier = "mini.digitalLocker"
@@ -455,6 +496,7 @@ struct NativeDeliveryMap: UIViewRepresentable {
                     self.pendingUserMovement = false
                     self.parent.userMoved(mapView.camera.centerCoordinateDistance)
                 }
+                self.arrangeFinderLabels(in: mapView)
                 self.parent.cameraSettled(mapView)
                 #if DEBUG && targetEnvironment(simulator)
                 self.parent.observe?(mapView)
