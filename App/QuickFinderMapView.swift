@@ -10,6 +10,7 @@ struct QuickFinderMapView: View {
     let addUnit: () -> Void
     let done: () -> Void
     @State private var selectedID: String?
+    @State private var pinCaption: (id: String, text: String)?
     @State private var showingTools = false
     @State private var editing: Place?
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -95,6 +96,11 @@ struct QuickFinderMapView: View {
             .layoutPriority(1)
         }
         .background(Color(.systemBackground))
+        .task(id: place) {
+            // Use the selected community once when opening or changing a pin.
+            // Panning the map never needs to reload the location index.
+            pinCaption = (place.id, place.finderPinCaption(in: store.places(in: place.communityID)))
+        }
         .navigationDestination(item: $route) { link in
             ApartmentMiniRouteView(store: store, location: location, groupID: link.group,
                                    startActive: true, initialStopID: link.stop.id)
@@ -137,7 +143,8 @@ struct QuickFinderMapView: View {
                 }
                 .accessibilityLabel("Pin options").accessibilityIdentifier("finder.pin.options")
             }
-            Label(place.finderEvidenceTitle,
+            let caption = pinCaption.flatMap { $0.id == place.id ? $0.text : nil }
+            Label(caption ?? place.finderEvidenceTitle,
                   systemImage: place.isCheckedFinderDoor ? "checkmark.seal.fill" : "mappin.and.ellipse")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(place.isCheckedFinderDoor ? Color.teal : Color.primary)

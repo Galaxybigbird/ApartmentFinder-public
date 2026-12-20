@@ -25,6 +25,39 @@ final class QuickFinderTests: XCTestCase {
         return QuickFinder(address: address, unit: unit, selectedID: selected, index: index)
     }
 
+    func testPinSummaryDistinguishesSharedCoordinatesStairsAndCheckedDoors() {
+        var a = point("a", "101")
+        var b = point("b", "102")
+        a.identityUncertain = true
+        XCTAssertEqual(a.finderPinCaption(in: [a]), "Estimated · Check unit and building")
+        XCTAssertEqual(a.finderPinCaption(in: [a, b]), "Shared pin · Check unit and building")
+        b.communityID = "east"
+        XCTAssertEqual(a.finderPinCaption(in: [a, b]), a.finderEvidenceTitle)
+        b.communityID = a.communityID
+        b.unit = ""
+        XCTAssertEqual(a.finderPinCaption(in: [a, b]), a.finderEvidenceTitle)
+        b.unit = "102"
+        b.coordinate.longitude += 0.00001
+        XCTAssertEqual(a.finderPinCaption(in: [a, b]), a.finderEvidenceTitle)
+        b.coordinate = a.coordinate
+        a.entranceSideEstimate = EntranceSideEstimate(frontage: [], workingAllowanceMeters: 6,
+            dwellingFloorEvidence: .historicalExplicit, dwellingFloor: "2",
+            entryLevelDescription: "Private stairs start on floor 1 per plan", evidenceNotes: "Recorded")
+        XCTAssertEqual(a.finderPinCaption(in: [a]), "Estimated · Private stairs start on floor 1 per plan")
+        a.entranceSideEstimate?.entryLevelDescription = "Entry level unknown."
+        XCTAssertEqual(a.finderPinCaption(in: [a, b]), "Shared pin · Check unit and building")
+        a.entranceSideEstimate?.entryLevelDescription = String(repeating: "Stairs ", count: 40)
+        XCTAssertEqual(a.finderPinCaption(in: [a]), a.finderEvidenceTitle)
+        a.entranceSideEstimate = nil
+        a.kind = .door
+        a.identityUncertain = false
+        a.verification = .fieldVerified
+        XCTAssertEqual(a.finderPinCaption(in: [a, b]), "Checked door")
+        a.identityUncertain = true
+        XCTAssertFalse(a.isCheckedFinderDoor)
+        XCTAssertNotEqual(a.finderPinCaption(in: [a, b]), "Checked door")
+    }
+
     func testSearchTitlesDistinguishRecordedAndInferredFloorsFromKnownLevels() {
         var pin = point("tower", "221B")
         XCTAssertEqual(pin.finderUnitTitle, "Unit 221B · Bldg B")

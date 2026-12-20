@@ -468,13 +468,3 @@ struct QuickFinderView: View {
         }
     }
 }
-
-extension Place {
-    var isCheckedFinderDoor: Bool {
-        kind == .door && verification == .fieldVerified && identityUncertain != true
-    }
-    var finderEvidenceTitle: String {
-        guard identityUncertain == true else { return pinEvidenceLabel }
-        return verification == .estimated ? "Estimated · Check unit and building" : "Check unit and building"
-    }
-}

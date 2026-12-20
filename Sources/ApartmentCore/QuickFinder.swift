@@ -310,3 +310,35 @@ public extension Place {
         return parts.joined(separator: " · ")
     }
 }
+
+public extension Place {
+    var isCheckedFinderDoor: Bool {
+        kind == .door && verification == .fieldVerified && identityUncertain != true
+    }
+    var finderEvidenceTitle: String {
+        guard identityUncertain == true else { return pinEvidenceLabel }
+        return verification == .estimated ? "Estimated · Check unit and building" : "Check unit and building"
+    }
+
+    /// Preserve a short source instruction if the documented entry may be
+    /// on a different floor. Coordinate sharing means the same point on the
+    /// map, without inferring the number of doors or a common entrance.
+    func finderPinCaption(in peers: [Place]) -> String {
+        guard kind == .unitPosition else { return finderEvidenceTitle }
+        if verification == .estimated, let side = entranceSideEstimate {
+            let entry = side.entryLevelDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            if entry.count <= 64, !entry.contains(where: { $0.isNewline }),
+               entry.localizedCaseInsensitiveContains("stair") {
+                return "Estimated · " + entry
+            }
+        }
+        if peers.contains(where: { other in
+            other.id != id && other.communityID == communityID && !other.unit.isEmpty &&
+            other.referenceKind == nil && other.coordinate == coordinate &&
+            (other.kind == .unitPosition || other.kind == .door)
+        }) {
+            return "Shared pin · Check unit and building"
+        }
+        return finderEvidenceTitle
+    }
+}

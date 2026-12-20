@@ -111,6 +111,8 @@ final class PublicCatalogBundleStoreTests: XCTestCase {
             XCTAssertEqual(results.exact.count, 1)
             let candidate = try XCTUnwrap(results.exact.first)
             XCTAssertEqual(candidate.finderUnitTitle, "Unit 226 · Bldg 3 · Floor 2 (historical)")
+            XCTAssertEqual(candidate.finderPinCaption(in: app.places(in: candidate.communityID)),
+                           "Shared pin · Check unit and building")
             XCTAssertEqual(candidate.verification, .estimated)
             XCTAssertNil(results.direct)
             XCTAssertEqual(app.place(id: candidate.id), candidate)
