@@ -73,7 +73,7 @@ final class QuickFinderUITests: XCTestCase {
         let field = app.textFields["finder.quick.address"]
         capture("Search")
         field.typeText("Tuscano 2066")
-        let row = app.buttons["finder.result." + pin66]
+        let row = app.buttons["finder.quick.result." + pin66]
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         XCTAssertTrue(row.isHittable)
         capture("Results")
@@ -98,14 +98,14 @@ final class QuickFinderUITests: XCTestCase {
         app.textFields["finder.quick.address"].typeText("Tusc")
         tap(app.buttons["finder.site.tuscano"])
         app.textFields["finder.quick.unit"].typeText("2066")
-        tap(app.buttons["finder.result." + pin66])
+        tap(app.buttons["finder.quick.result." + pin66])
         assertPin(pin66, unit: "2066")
         tap(app.buttons["finder.pin.addUnit"])
         let unit = app.textFields["finder.quick.unit"]
         XCTAssertTrue(unit.waitForExistence(timeout: 6))
         unit.tap()
         unit.typeText("2067")
-        tap(app.buttons["finder.result." + pin67])
+        tap(app.buttons["finder.quick.result." + pin67])
         assertPin(pin67, unit: "2067", sequence: 2)
         let left = app.buttons["mini.pin.1." + pin66]
         let right = app.buttons["mini.pin.2." + pin67]
@@ -134,7 +134,7 @@ final class QuickFinderUITests: XCTestCase {
         open()
         let address = app.textFields["finder.quick.address"]
         address.typeText("7255 W Sunset Rd Apt 2066")
-        let row = app.buttons["finder.result." + pin66]
+        let row = app.buttons["finder.quick.result." + pin66]
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         let unit = app.textFields["finder.quick.unit"]
         unit.tap()
@@ -177,6 +177,8 @@ final class QuickFinderUITests: XCTestCase {
         XCTAssertTrue(app.textFields["finder.building"].exists)
         XCTAssertTrue(app.textFields["finder.address"].exists)
         XCTAssertFalse(app.textFields["finder.quick.address"].exists)
+        XCTAssertFalse(app.textFields["finder.quick.unit"].exists)
+        XCTAssertFalse(app.buttons["finder.quick.search"].exists)
         tap(app.buttons["finder.tools.close"])
         XCTAssertTrue(app.buttons["finder.quick.search"].waitForExistence(timeout: 5))
     }

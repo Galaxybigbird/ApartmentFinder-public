@@ -86,6 +86,7 @@ final class AppStore: ObservableObject {
     private var loadedBasePack: LocalDataPack?
     private var publicCatalogStore: PublicCatalogUpdateStore?
     private let publicCatalogClient: PublicCatalogUpdateClient
+    private var firstLaunchCatalog: BundledValleyCatalog?
     private let publicCatalogUpdatesEnabled: Bool
     private var lastPublicCatalogCheck: Date?
     var requiresPrivatePack: Bool { pack == nil && !catalogIndexingPending }
@@ -371,6 +372,9 @@ final class AppStore: ObservableObject {
             }
             if snapshot?.bundleAllowed == true, let baselineManifest = reviewedBaselineManifest, let overlay {
                 let saved = snapshot?.selection
+                // Reaching this block requires a clean cache or an eligible
+                // selection. Never replace an existing selection or a rollback.
+                if saved == nil { firstLaunchCatalog = BundledValleyCatalog(bundle: resourceBundle) }
                 let identical = saved?.manifest == baselineManifest
                 if saved == nil || (saved!.manifest.sequence < baselineManifest.sequence) {
                     if let baseline = try loadReviewedBaselineIfNeeded(from: resourceBundle) {
@@ -419,13 +423,18 @@ final class AppStore: ObservableObject {
         publicCatalogUpdateStatus = "Checking public pin data…"
         defer { catalogRefreshPending = false }
         let client = publicCatalogClient
+        let starter = manual ? nil : firstLaunchCatalog
         let worker = Task.detached(priority: manual ? .userInitiated : .utility) { () async throws -> (IndexedPublicCatalogSelection, Bool)? in
             try Task.checkCancellation()
-            let manifestData = try await client.latestManifest()
-            try Task.checkCancellation()
-            guard let selected = try await publicCatalogStore.installStreaming(manifestData: manifestData, client: client) else {
-                return nil
+            let installation: IndexedPublicCatalogSelection?
+            if let starter {
+                installation = try await starter.firstInstall(in: publicCatalogStore, online: client)
+            } else {
+                let manifestData = try await client.latestManifest()
+                try Task.checkCancellation()
+                installation = try await publicCatalogStore.installStreaming(manifestData: manifestData, client: client)
             }
+            guard let selected = installation else { return nil }
             return (selected, Self.reviewedBundleAllowed(in: publicCatalogStore, for: selected.manifest))
         }
         do {
@@ -473,6 +482,7 @@ final class AppStore: ObservableObject {
         store.isReviewedBundleAllowed(for: manifest)
     }
     private func applyIndexedPublicCatalog(_ selected: IndexedPublicCatalogSelection, bundleAllowed eligible: Bool) {
+        firstLaunchCatalog = nil
         mergedPlaces.removeAll(keepingCapacity: false)
         apartmentPlacesByCommunity.removeAll(keepingCapacity: false)
         indexedPlaceCache.removeAll(keepingCapacity: false)

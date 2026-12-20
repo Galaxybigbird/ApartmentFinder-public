@@ -35,6 +35,14 @@ targets:
         buildPhase: resources
       - path: data/public-paths.geojson
         buildPhase: resources
+      - path: data/valley-manifest.json
+        buildPhase: resources
+      - path: data/valley-public-catalog.json.gz
+        buildPhase: resources
+      - path: data/valley-public-locations.geojson.gz
+        buildPhase: resources
+      - path: data/valley-public-paths.geojson.gz
+        buildPhase: resources
       - path: data/reviewed-baseline-manifest.json
         buildPhase: resources
       - path: data/reviewed-baseline-catalog.json

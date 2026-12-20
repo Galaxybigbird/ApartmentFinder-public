@@ -20,7 +20,7 @@ permissions:
 jobs:
   swift-core:
     runs-on: macos-15
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -62,6 +62,7 @@ jobs:
             -only-testing:ApartmentFinderUITests/QuickFinderUITests \
             -only-testing:ApartmentFinderUITests/FinderTabTests/testFinderCommunityPickerKeepsSpanishWellsReachable \
             -only-testing:ApartmentFinderUITests/FinderTabTests/testSpanishRidgeSectionsRemainDistinctAndDisputedBuildingStaysUnknown \
+            -only-testing:ApartmentFinderTests/PublicCatalogBundleStoreTests/testFreshOfflineSearchUsesSignedValleyRevisionAndReopensItsIndex \
             -only-testing:ApartmentFinderTests/PublicCatalogRefreshStoreTests/testFutureRefreshRollbackAndConservativeShare \
             -only-testing:ApartmentFinderTests/NativeDeliveryMapTests \
             -only-testing:ApartmentFinderTests/LocationServiceTests \
@@ -72,6 +73,7 @@ jobs:
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO | tee "$RUNNER_TEMP/ios-manifest-tests.log"
           grep -E "Test Case .* (passed|failed)|Executed .* tests|TEST SUCCEEDED" "$RUNNER_TEMP/ios-manifest-tests.log"
 
+          grep -q "PublicCatalogBundleStoreTests.*testFreshOfflineSearchUsesSignedValleyRevisionAndReopensItsIndex.*passed" "$RUNNER_TEMP/ios-manifest-tests.log"
           grep -q "QuickFinderUITests.*testShorthandSearchShowsPinWithoutImportingOrEditing.*passed" "$RUNNER_TEMP/ios-manifest-tests.log"
 
       - name: Record synthetic Finder simulator screens

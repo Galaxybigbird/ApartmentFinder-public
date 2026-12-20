@@ -25,6 +25,28 @@ final class QuickFinderTests: XCTestCase {
         return QuickFinder(address: address, unit: unit, selectedID: selected, index: index)
     }
 
+    func testSearchTitlesDistinguishRecordedAndInferredFloorsFromKnownLevels() {
+        var pin = point("tower", "221B")
+        XCTAssertEqual(pin.finderUnitTitle, "Unit 221B · Bldg B")
+        pin.floor = "1"
+        XCTAssertEqual(pin.finderUnitTitle, "Unit 221B · Bldg B · Floor 1")
+        pin.building = ""
+        pin.floor = ""
+        pin.entranceSideEstimate = EntranceSideEstimate(frontage: [], workingAllowanceMeters: 5,
+            dwellingFloorEvidence: .historicalExplicit, dwellingFloor: "2", evidenceNotes: "Recorded plan")
+        XCTAssertEqual(pin.finderUnitTitle, "Unit 221B · Floor 2 (historical)")
+        pin.entranceSideEstimate?.dwellingFloorEvidence = .inferred
+        XCTAssertEqual(pin.finderUnitTitle, "Unit 221B · Floor 2 (est.)")
+        pin.entranceSideEstimate?.dwellingFloorEvidence = .currentExplicit
+        XCTAssertEqual(pin.finderUnitTitle, "Unit 221B · Floor 2")
+        pin.floor = "2"
+        XCTAssertEqual(pin.finderUnitTitle, "Unit 221B · Floor 2")
+        pin.floor = ""
+        pin.entranceSideEstimate?.dwellingFloorEvidence = .unknown
+        pin.entranceSideEstimate?.dwellingFloor = nil
+        XCTAssertEqual(pin.finderUnitTitle, "Unit 221B")
+    }
+
     func testOneFieldUnderstandsNamesAliasesAndExplicitUnitsWithoutMistakingApartmentsForAUnit() {
         for text in ["Coral Ridge 0105", "Sunset Place #0105", "coral rid Apt 0105",
                      "Coral Ridge Apartments Unit 0105", "Coral Ridge Apartments 0105"] {

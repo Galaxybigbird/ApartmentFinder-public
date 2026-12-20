@@ -331,6 +331,31 @@ class TestFlightChecks(unittest.TestCase):
             if name.startswith(main) and '/' not in name[len(main):]
             and name.endswith(('.json', '.geojson'))})
 
+    def test_valley_first_launch_files_have_reviewed_hashes_and_stay_out_of_share(self):
+        main = 'Payload/ApartmentFinder.app/'
+        share = main + 'PlugIns/ApartmentFinderShare.appex/'
+        reviewed = ('reviewed-progress-catalog.json', 'reviewed-progress-locations.geojson',
+                    'reviewed-progress-paths.geojson', 'reviewed-baseline-manifest.json',
+                    'reviewed-baseline-catalog.json', 'reviewed-baseline-locations.geojson',
+                    'reviewed-baseline-paths.geojson')
+        valley = ('valley-manifest.json', 'valley-public-catalog.json.gz',
+                  'valley-public-locations.geojson.gz', 'valley-public-paths.geojson.gz')
+        entries = self.resource_ipa_entries(public=True, share=True)
+        synthetic = {main + name: ('synthetic:' + name).encode() for name in valley}
+        with self.assertRaisesRegex(ValueError, 'requires the reviewed'):
+            self.inspect_resource_ipa({**entries, **synthetic})
+        entries.update({main + name: ('synthetic:' + name).encode() for name in reviewed})
+        entries.update(synthetic)
+        result = self.inspect_resource_ipa(entries)
+        for name in valley:
+            self.assertEqual(result['resources_sha256'][name], hashlib.sha256(entries[main + name]).hexdigest())
+            partial = dict(entries)
+            del partial[main + name]
+            with self.subTest(missing=name), self.assertRaisesRegex(ValueError, 'incomplete Valley'):
+                self.inspect_resource_ipa(partial)
+            with self.subTest(share=name), self.assertRaisesRegex(ValueError, 'Share extension.*resource'):
+                self.inspect_resource_ipa({**entries, share + name: b'unexpected'})
+
     def test_reviewed_bundle_requires_every_member(self):
         main = 'Payload/ApartmentFinder.app/'
         names = ('reviewed-progress-catalog.json', 'reviewed-progress-locations.geojson',

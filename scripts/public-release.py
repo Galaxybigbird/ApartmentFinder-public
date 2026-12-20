@@ -103,7 +103,9 @@ def perform_release(env, version):
                                   "reviewed-progress-catalog.json", "reviewed-progress-locations.geojson",
                                   "reviewed-progress-paths.geojson", "reviewed-baseline-manifest.json",
                                   "reviewed-baseline-catalog.json", "reviewed-baseline-locations.geojson",
-                                  "reviewed-baseline-paths.geojson")}
+                                  "reviewed-baseline-paths.geojson", "valley-manifest.json",
+                                  "valley-public-catalog.json.gz", "valley-public-locations.geojson.gz",
+                                  "valley-public-paths.geojson.gz")}
         validate_package_manifest(manifest, actual, resources, env)
         with tempfile.TemporaryDirectory(prefix="finder-public-upload-", dir=env["RUNNER_TEMP"]) as folder:
             directory = Path(folder) / "upload"

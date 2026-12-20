@@ -50,20 +50,27 @@ struct QuickFinderView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                searchFields.padding(.horizontal, 16).padding(.vertical, 10)
-                List {
-                    if idle {
-                        shortcuts
-                    } else if let current {
-                        matches(current)
-                    } else {
-                        ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
+                // UIKit can keep the underlying text fields in the accessibility
+                // tree while the cover is on screen. Keep the query in state
+                // and present only one set of editable fields at a time.
+                if showingTools {
+                    Color(.systemGroupedBackground)
+                } else {
+                    searchFields.padding(.horizontal, 16).padding(.vertical, 10)
+                    List {
+                        if idle {
+                            shortcuts
+                        } else if let current {
+                            matches(current)
+                        } else {
+                            ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
+                        }
                     }
+                    .listStyle(.insetGrouped)
+                    .contentMargins(.top, 0, for: .scrollContent)
+                    .scrollDismissesKeyboard(.interactively)
+                    .accessibilityIdentifier("finder.results")
                 }
-                .listStyle(.insetGrouped)
-                .contentMargins(.top, 0, for: .scrollContent)
-                .scrollDismissesKeyboard(.interactively)
-                .accessibilityIdentifier("finder.results")
             }
             .background(Color(.systemGroupedBackground))
             .accessibilityHidden(showingTools || showingUpdates || browsing || showingPreview)
@@ -268,13 +275,27 @@ struct QuickFinderView: View {
         }
     }
 
+    @ViewBuilder private func noResult(_ title: String, _ hint: String) -> some View {
+        if store.catalogIndexingPending || store.catalogRefreshPending {
+            HStack(spacing: 12) {
+                ProgressView()
+                Text("Loading more pins…").font(.subheadline)
+            }
+            .frame(minHeight: 48)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("finder.loading")
+        } else {
+            message(title, hint)
+        }
+    }
+
     @ViewBuilder private func matches(_ result: Result) -> some View {
         let query = result.query
         let rows = result.units.rows
         if query.conflict {
             message("Two different units", "Clear one unit number to continue.")
         } else if query.communities.isEmpty {
-            message("No apartment found", "Try a shorter name or a street number.")
+            noResult("No apartment found", "Try a shorter name or a street number.")
         } else {
             if !rows.isEmpty {
                 Section {
@@ -286,7 +307,7 @@ struct QuickFinderView: View {
                             unitRow(place, showProperty: selectedID == nil)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityIdentifier("finder.result.\(place.id)")
+                        .accessibilityIdentifier("finder.quick.result.\(place.id)")
                     }
                 } header: {
                     if result.units.exact.count > 1 {
@@ -297,9 +318,9 @@ struct QuickFinderView: View {
                 }
             } else if !query.loadIDs.isEmpty {
                 if query.unit.isEmpty {
-                    message("No units mapped", "Use Map tools to add a pin.")
+                    noResult("No units mapped", "Use Map tools to add a pin.")
                 } else {
-                    message("Unit \(query.unit) not found", "Check the unit or try another apartment.")
+                    noResult("Unit \(query.unit) not found", "Check the unit or try another apartment.")
                 }
             }
             if selectedID == nil && (rows.isEmpty || query.communities.count > 1) {
@@ -455,9 +476,5 @@ extension Place {
     var finderEvidenceTitle: String {
         guard identityUncertain == true else { return pinEvidenceLabel }
         return verification == .estimated ? "Estimated · Check unit and building" : "Check unit and building"
-    }
-    var finderUnitTitle: String {
-        ["Unit \(unit)", building.isEmpty ? nil : "Bldg \(building)", floor.isEmpty ? nil : "Floor \(floor)"]
-            .compactMap { $0 }.joined(separator: " · ")
     }
 }

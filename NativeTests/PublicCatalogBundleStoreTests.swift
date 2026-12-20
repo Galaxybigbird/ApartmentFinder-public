@@ -9,7 +9,7 @@ import ApartmentCore
 
 @MainActor
 final class PublicCatalogBundleStoreTests: XCTestCase {
-    // Storage fixtures are invented. One explicitly named method verifies the reviewed production public resources.
+    // Storage fixtures are invented. Production bundle tests verify the reviewed public resources offline.
     private func root() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -91,6 +91,49 @@ final class PublicCatalogBundleStoreTests: XCTestCase {
         return PersonalBackup(places: [pin], paths: [path], stops: [DeliveryStop(id: "fictional-stop", sequence: 1,
             address: "100 Fictional Rd", unit: "F001", completed: true)],
             doorSelections: [StopDoorSelection(stopID: "fictional-stop", placeID: pin.id)])
+    }
+
+    func testFreshOfflineSearchUsesSignedValleyRevisionAndReopensItsIndex() async throws {
+        let root = try root(), url = root.appendingPathComponent("valley-offline.store")
+        let packs = root.appendingPathComponent("valley-offline-packs")
+        let cache = PublicCatalogUpdateStore(directory: root.appendingPathComponent("valley-public"))
+        let offline = PublicCatalogUpdateClient { _, _ in throw URLError(.notConnectedToInternet) }
+        _ = try XCTUnwrap(BundledValleyCatalog(bundle: .main))
+        var installed: AppStore? = AppStore(storeURL: url, resourceBundle: .main, packDirectory: packs,
+                                              publicCatalogStore: cache, publicCatalogClient: offline)
+        func check(_ app: AppStore) throws {
+            XCTAssertNil(app.errorMessage)
+            XCTAssertEqual(app.publicCatalogRevisionLabel, "2026.12.20.130")
+            XCTAssertGreaterThanOrEqual(app.communities.count, 3_388)
+            XCTAssertEqual(app.verifiedDoorCount, 0)
+            let query = QuickFinder(address: "7955 W Badura Ave #226", index: app.finderIndex)
+            let results = query.units(in: query.loadIDs.flatMap { app.places(in: $0) })
+            XCTAssertEqual(results.exact.count, 1)
+            let candidate = try XCTUnwrap(results.exact.first)
+            XCTAssertEqual(candidate.finderUnitTitle, "Unit 226 · Bldg 3 · Floor 2 (historical)")
+            XCTAssertEqual(candidate.verification, .estimated)
+            XCTAssertNil(results.direct)
+            XCTAssertEqual(app.place(id: candidate.id), candidate)
+            let absent = QuickFinder(address: "7955 W Badura Ave #1000", index: app.finderIndex)
+            XCTAssertTrue(absent.units(in: app.places(in: "cabrillo")).exact.isEmpty)
+        }
+        let before = installed?.personal
+        await installed?.refreshPublicCatalogIfDue()
+        try check(XCTUnwrap(installed))
+        XCTAssertEqual(installed?.personal, before)
+        installed = nil
+        let selected = try XCTUnwrap(cache.loadIndexed())
+        XCTAssertEqual(selected.manifest.sequence, 390)
+        XCTAssertEqual(selected.catalog.communities.count, 3_388)
+        XCTAssertEqual(selected.placeStore.totalCount, 376_349)
+        XCTAssertFalse(selected.canRollback)
+        let reopened = AppStore(storeURL: url, resourceBundle: .main, packDirectory: packs,
+                                publicCatalogStore: cache, publicCatalogClient: offline)
+        try check(reopened)
+        await reopened.refreshPublicCatalogIfDue()
+        XCTAssertEqual(reopened.publicCatalogDataRevision, 0, "A saved selection must never be reinstalled from the app.")
+        XCTAssertFalse(reopened.canRollbackPublicCatalog)
+        try check(reopened)
     }
 
     func testProductionAppBundleLoadsReviewedPublicCatalogWithoutMapImport() throws {

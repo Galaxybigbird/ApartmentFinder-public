@@ -290,3 +290,23 @@ public struct QuickFinder: Sendable {
         return shorthand.matches.isEmpty ? whole : shorthand
     }
 }
+
+public extension Place {
+    /// Keep the floor's qualifier. A printed historical level or an
+    /// inference does not certify a current entry on that level.
+    var finderUnitTitle: String {
+        var parts = ["Unit \(unit)"]
+        if !building.isEmpty { parts.append("Bldg \(building)") }
+        if let side = entranceSideEstimate, let value = side.dwellingFloor, !value.isEmpty {
+            switch side.dwellingFloorEvidence {
+            case .currentExplicit: parts.append("Floor \(value)")
+            case .historicalExplicit: parts.append("Floor \(value) (historical)")
+            case .inferred: parts.append("Floor \(value) (est.)")
+            case .unknown: break
+            }
+        } else if !floor.isEmpty {
+            parts.append("Floor \(floor)")
+        }
+        return parts.joined(separator: " · ")
+    }
+}

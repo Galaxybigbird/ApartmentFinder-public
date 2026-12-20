@@ -108,11 +108,13 @@ class PublicReleaseTests(unittest.TestCase):
                  'known-addresses.json', 'reviewed-progress-catalog.json',
                  'reviewed-progress-locations.geojson', 'reviewed-progress-paths.geojson',
                  'reviewed-baseline-manifest.json', 'reviewed-baseline-catalog.json',
-                 'reviewed-baseline-locations.geojson', 'reviewed-baseline-paths.geojson')
+                 'reviewed-baseline-locations.geojson', 'reviewed-baseline-paths.geojson',
+                 'valley-manifest.json', 'valley-public-catalog.json.gz',
+                 'valley-public-locations.geojson.gz', 'valley-public-paths.geojson.gz')
         resources = {name: hashlib.sha256(('synthetic:' + name).encode()).hexdigest() for name in names}
         bad_sets = [('all reviewed files missing', {name: digest for name, digest in resources.items()
                      if not name.startswith('reviewed-')})]
-        for name in names[-7:]:
+        for name in names:
             bad_sets.append((name + ' missing', {key: value for key, value in resources.items() if key != name}))
             bad_sets.append((name + ' changed', {**resources, name: '0' * 64}))
         for label, ipa_resources in [('complete', resources), *bad_sets]:
