@@ -175,7 +175,7 @@ public enum FinderSearch {
             return DeliveryAddress.Resolver(knownAddresses: knownAddresses + extraAddresses).resolve(address, unit: unit)
         }
 
-        fileprivate func matchesNameOrAlias(_ query: Query, communityID: String) -> Bool {
+        func matchesNameOrAlias(_ query: Query, communityID: String) -> Bool {
             guard let idx = entryByID[communityID] else { return false }
             let entry = entries[idx]
             return query.matches(words: entry.nameAndAliasWords, wordSet: entry.nameAndAliasWordSet)
@@ -272,7 +272,7 @@ public enum FinderSearch {
 
     private static let trailingQueryPostalRegex = try! NSRegularExpression(pattern: #"\b\d{5}(?:-\d{4})?\s*$"#)
 
-    fileprivate struct Query {
+    struct Query {
         let terms: [String]
         let exactTerms: [Bool]
         let postalCode: String?
