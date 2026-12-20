@@ -206,6 +206,38 @@ final class QuickFinderTests: XCTestCase {
         XCTAssertEqual(display.units(in: [section, numeric]).direct?.id, "number")
     }
 
+    func testSingleLineWorksForLettersSpacedUnitsAndFractionsWithoutRedefiningAHouseNumber() {
+        for (text, label) in [
+            ("Coral Ridge Apartments B", "B"), ("Coral Ridge B", "B"),
+            ("7380 W Russell Rd A", "A"), ("Coral Ridge #1114 B", "1114 B"),
+            ("7380 W Russell Rd Unit 94 1/2", "94 1/2"), ("Coral Ridge #1/2", "1/2"),
+            ("Coral Ridge #134 2", "134 2"), ("Coral Ridge Apt U 46", "U 46"),
+            ("Coral Ridge Apartments 10304", "10304"), ("7380 W Russell Rd 10304", "10304")
+        ] {
+            let q = find(text)
+            XCTAssertEqual(q.unit, label, text)
+            XCTAssertEqual(q.units(in: [point("hit", label)]).exact.map(\.id), ["hit"], text)
+        }
+        XCTAssertEqual(find("7380 W").unit, "")
+        XCTAssertEqual(find("Coral Ridge Apartments 89118").unit, "")
+        XCTAssertTrue(find("Coral Ridge Apartments 89119").communities.isEmpty)
+        XCTAssertTrue(find("7380 W Russell Rd, Las Vegas, NV 10304").communities.isEmpty)
+        XCTAssertNil(find("7380 W Russell Rd 10304").units(in: [point("zip", "10304")]).direct)
+        XCTAssertEqual(find("7380 W Russell Rd #10304").units(in: [point("marked", "10304")]).direct?.id, "marked")
+    }
+
+    func testMarkerCannotReplaceAConflictingUnmarkedUnitInAPastedAddress() {
+        for text in ["7380 W Russell Rd 105 Apt 106", "7380 West Russell Road 105 #106",
+                     "7380 W Russell Rd 105, Unit 106, Las Vegas NV 89118"] {
+            let q = find(text)
+            XCTAssertTrue(q.conflict, text)
+            XCTAssertTrue(q.units(in: [point("wrong", "106")]).rows.isEmpty, text)
+        }
+        let duplicate = find("7380 W Russell Rd 105 Apt 105")
+        XCTAssertFalse(duplicate.conflict)
+        XCTAssertEqual(duplicate.units(in: [point("a", "105")]).direct?.id, "a")
+    }
+
     func testRouteShortcutsSelectTheDisplayedUnitEvenWhenItIsNotNext() {
         let first = DeliveryStop(id: "first", sequence: 2, address: west.address, unit: "2066")
         let second = DeliveryStop(id: "second", sequence: 3, address: west.address, unit: "2137")
