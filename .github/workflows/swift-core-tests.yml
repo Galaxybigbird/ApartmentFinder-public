@@ -60,6 +60,7 @@ jobs:
             -onlyUsePackageVersionsFromResolvedFile \
             -parallel-testing-enabled NO \
             -only-testing:ApartmentFinderUITests/QuickFinderUITests \
+            -only-testing:ApartmentFinderUITests/PublicCatalogUpdatesUITests/testOfflineRefreshKeepsCatalogSelectionAndPinEditingAvailable \
             -only-testing:ApartmentFinderUITests/FinderTabTests/testFinderCommunityPickerKeepsSpanishWellsReachable \
             -only-testing:ApartmentFinderUITests/FinderTabTests/testSpanishRidgeSectionsRemainDistinctAndDisputedBuildingStaysUnknown \
             -only-testing:ApartmentFinderTests/PublicCatalogBundleStoreTests/testFreshOfflineSearchUsesSignedValleyRevisionAndReopensItsIndex \
@@ -75,6 +76,7 @@ jobs:
 
           grep -q "PublicCatalogBundleStoreTests.*testFreshOfflineSearchUsesSignedValleyRevisionAndReopensItsIndex.*passed" "$RUNNER_TEMP/ios-manifest-tests.log"
           grep -q "QuickFinderUITests.*testShorthandSearchShowsPinWithoutImportingOrEditing.*passed" "$RUNNER_TEMP/ios-manifest-tests.log"
+          grep -q "PublicCatalogUpdatesUITests.*testOfflineRefreshKeepsCatalogSelectionAndPinEditingAvailable.*passed" "$RUNNER_TEMP/ios-manifest-tests.log"
 
       - name: Record synthetic Finder simulator screens
         if: ${{ always() && inputs.run_ios_manifest_tests }}

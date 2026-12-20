@@ -378,8 +378,8 @@ final class FinderTabTests: XCTestCase {
 
     private func search(address: String, unit: String) {
         editSearch()
-        replace(app.textFields["finder.address"], with: address)
-        replace(app.textFields["finder.unit"], with: unit)
+        replace(app.textFields["finder.address"], with: address, clearButton: "finder.tools.clear.address")
+        replace(app.textFields["finder.unit"], with: unit, clearButton: "finder.tools.clear.unit")
         submitSearch()
     }
 
@@ -398,21 +398,27 @@ final class FinderTabTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["finder.matchCount"].waitForExistence(timeout: 5))
     }
 
-    private func replace(_ field: XCUIElement, with value: String) {
+    private func replace(_ field: XCUIElement, with value: String, clearButton: String? = nil) {
         guard field.value as? String != value else { return }
         expectHittable(field)
-        field.tap()
         let current = field.value as? String ?? ""
         if !current.isEmpty && current != field.placeholderValue {
-            // Select the whole live value instead of assuming a tap puts the caret at the end.
-            field.press(forDuration: 1.1)
-            let selectAll = app.menuItems["Select All"].firstMatch
-            guard selectAll.waitForExistence(timeout: 3) else {
-                XCTFail("Finder fixture replacement requires the native Select All action")
-                return
+            if let clearButton {
+                let clear = app.buttons[clearButton]
+                expectHittable(clear)
+                clear.tap()
+            } else {
+                // The pin editor is a separate form with native editing controls.
+                field.tap()
+                field.press(forDuration: 1.1)
+                let selectAll = app.menuItems["Select All"].firstMatch
+                guard selectAll.waitForExistence(timeout: 3) else {
+                    XCTFail("Pin editor replacement requires the native Select All action")
+                    return
+                }
+                selectAll.tap()
+                field.typeText(XCUIKeyboardKey.delete.rawValue)
             }
-            selectAll.tap()
-            field.typeText(XCUIKeyboardKey.delete.rawValue)
             let empty = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 let text = field.value as? String ?? ""
                 return text.isEmpty || text == field.placeholderValue
@@ -422,6 +428,7 @@ final class FinderTabTests: XCTestCase {
                 return
             }
         }
+        field.tap()
         field.typeText(value)
         let entered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: field)
         XCTAssertEqual(XCTWaiter.wait(for: [entered], timeout: 3), .completed)

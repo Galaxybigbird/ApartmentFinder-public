@@ -129,7 +129,9 @@ final class PublicCatalogUpdatesUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["finder.matchCount"].label, "1 saved match")
         XCTAssertTrue(app.buttons["finder.community"].label.contains("Tuscano"))
 
-        app.buttons["catalogUpdates.open"].tap()
+        let toolsPinData = app.buttons["finder.tools.pinData"]
+        expectHittable(toolsPinData)
+        toolsPinData.tap()
         let revision = app.staticTexts["catalogUpdates.revision"]
         XCTAssertTrue(revision.waitForExistence(timeout: 5))
         let installedRevision = revision.label

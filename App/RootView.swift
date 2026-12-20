@@ -172,7 +172,7 @@ struct FinderView: View {
         let target: RevealTarget
     }
     @State private var revealRequest: RevealRequest?
-    private enum SearchField: Hashable { case address, unit, building }
+    private enum SearchField: String, Hashable { case address, unit, building }
     @FocusState private var focusedField: SearchField?
     private var community: Community? {
         store.finderCommunity(for: selected, communityID: communityID)
@@ -302,7 +302,7 @@ struct FinderView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Pin data", systemImage: "arrow.triangle.2.circlepath") { publicCatalogUpdates = true }
                         .labelStyle(.iconOnly)
-                        .accessibilityIdentifier("catalogUpdates.open")
+                        .accessibilityIdentifier("finder.tools.pinData")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Edit search", systemImage: "magnifyingglass") {
@@ -465,21 +465,49 @@ struct FinderView: View {
         appliedPackRevision = store.packRevision
         rememberPublicNavigationInputs()
     }
+    @ViewBuilder private func clearButton(_ text: Binding<String>, _ field: SearchField, label: String) -> some View {
+        if !text.wrappedValue.isEmpty {
+            Button {
+                text.wrappedValue = ""
+                selected = nil
+                matches = []
+                searched = false
+                navigation.clearPreview()
+                focusedField = field
+            } label: {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+            .accessibilityIdentifier("finder.tools.clear.\(field.rawValue)")
+        }
+    }
     private var searchCard: some View {
         VStack(spacing: 10) {
-            TextField("Street address",text: $address).textContentType(.fullStreetAddress).autocorrectionDisabled()
-                .focused($focusedField, equals: .address).submitLabel(.search).onSubmit(search)
-                .accessibilityIdentifier("finder.address")
+            HStack(spacing: 0) {
+                TextField("Street address",text: $address).textContentType(.fullStreetAddress).autocorrectionDisabled()
+                    .frame(minHeight: 44)
+                    .focused($focusedField, equals: .address).submitLabel(.search).onSubmit(search)
+                    .accessibilityIdentifier("finder.address")
+                clearButton($address, .address, label: "Clear address")
+            }
             HStack {
-                TextField("Apartment / unit",text: $unit).autocorrectionDisabled()
-                    .frame(minWidth: 80, maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .focused($focusedField, equals: .unit).submitLabel(.search).onSubmit(search)
-                    .accessibilityIdentifier("finder.unit")
+                HStack(spacing: 0) {
+                    TextField("Apartment / unit",text: $unit).autocorrectionDisabled()
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .focused($focusedField, equals: .unit).submitLabel(.search).onSubmit(search)
+                        .accessibilityIdentifier("finder.unit")
+                    clearButton($unit, .unit, label: "Clear unit")
+                }.frame(maxWidth: .infinity)
                 Divider().frame(height: 24)
-                TextField("Building (optional)",text: $building).autocorrectionDisabled()
-                    .frame(minWidth: 80, maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .focused($focusedField, equals: .building).submitLabel(.search).onSubmit(search)
-                    .accessibilityIdentifier("finder.building")
+                HStack(spacing: 0) {
+                    TextField("Building (optional)",text: $building).autocorrectionDisabled()
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .focused($focusedField, equals: .building).submitLabel(.search).onSubmit(search)
+                        .accessibilityIdentifier("finder.building")
+                    clearButton($building, .building, label: "Clear building")
+                }.frame(maxWidth: .infinity)
             }
             Button(action: search) { Label("Search saved maps",systemImage: "magnifyingglass").frame(maxWidth: .infinity) }
                 .buttonStyle(.borderedProminent).controlSize(.large)
