@@ -162,6 +162,41 @@ final class QuickFinderTests: XCTestCase {
         XCTAssertTrue(find("Unknown 333").units(in: [a]).rows.isEmpty)
     }
 
+    func testTwoEstimatesForOneUnitHaveDistinctReversiblePinChoices() throws {
+        var one = point("a", "401")
+        one.identityUncertain = true
+        var two = one
+        two.id = "b"
+        two.coordinate.longitude -= 0.00015
+        let result = find("Coral Ridge 401").units(in: [two, one])
+        XCTAssertNil(result.direct)
+        XCTAssertEqual(one.finderAlternate(in: result.rows), two)
+        XCTAssertEqual(two.finderAlternate(in: result.rows), one)
+        XCTAssertEqual(one.finderPinCaption(in: result.rows), "East pin · Check entrance")
+        XCTAssertEqual(two.finderPinCaption(in: result.rows), "West pin · Check entrance")
+        two.coordinate.latitude += 0.0004
+        two.notes = "Planned location only. Building completion and access unconfirmed."
+        XCTAssertEqual(one.finderPinCaption(in: [one,two]), "South pin · Check entrance")
+        XCTAssertEqual(two.finderPinCaption(in: [one,two]), "North pin · Plan only")
+        XCTAssertEqual(two.finderEvidenceTitle, "Plan only · Check access")
+        var third = one
+        third.id = "three"
+        third.coordinate.latitude -= 0.0001
+        XCTAssertNil(one.finderAlternate(in: [one,two,third]))
+        third.building = "C"
+        XCTAssertEqual(one.finderAlternate(in: [one,two,third]), two)
+        third.building = one.building
+        third.address = "7340 W Russell Rd"
+        XCTAssertNil(one.finderAlternate(in: [one,third]))
+        two.coordinate = one.coordinate
+        XCTAssertNil(one.finderAlternate(in: [one,two]))
+        two.coordinate.latitude += 0.0001
+        two.verification = .fieldVerified
+        two.kind = .door
+        XCTAssertNil(one.finderAlternate(in: [one,two]))
+        XCTAssertNil(two.finderAlternate(in: [one,two]))
+    }
+
     func testBroadSearchNeverRequiresLoadingTheWholeCatalogAndSelectedPropertyHasNoResultCap() {
         let sites = (1...150).map { site("s\($0)", "Park \($0)", "\($0) Main St") }
         let index = FinderSearch.CommunityIndex(communities: sites)
@@ -322,7 +357,7 @@ final class QuickFinderTests: XCTestCase {
         let started = Date()
         var numbered = 0, populated = 0, colliding = 0, missing = 0, nameMisses = 0
         var samples: [Double] = []
-        var streetChecks = 0, streetMisses = 0, wrongDirect = 0
+        var streetChecks = 0, streetMisses = 0, wrongDirect = 0, differingChoices = 0
         var oneLineChecks = 0, oneLineMisses = 0
         for community in index.orderedCommunities {
             let byName = QuickFinder(address: community.name, index: index)
@@ -365,6 +400,17 @@ final class QuickFinderTests: XCTestCase {
                         QuickFinder(address: street, unit: key, selectedID: community.id, index: index) : typed
                     let result = scoped.units(in: records)
                     let targets = Set(expectedAtStreet.map(\.id))
+                    if expectedAtStreet.count == 2,
+                       expectedAtStreet.allSatisfy({ $0.identityUncertain == true && $0.verification == .estimated }),
+                       Set(expectedAtStreet.map(\.finderUnitTitle)).count == 1,
+                       expectedAtStreet[0].coordinate != expectedAtStreet[1].coordinate {
+                        let first = expectedAtStreet[0], second = expectedAtStreet[1]
+                        XCTAssertNil(result.direct)
+                        XCTAssertEqual(first.finderAlternate(in: result.rows)?.id, second.id)
+                        XCTAssertEqual(second.finderAlternate(in: result.rows)?.id, first.id)
+                        XCTAssertNotEqual(first.finderPinCaption(in: records), second.finderPinCaption(in: records))
+                        differingChoices += 1
+                    }
                     if !targets.isSubset(of: Set(result.exact.map(\.id))) {
                         streetMisses += 1
                         if streetMisses <= 8 { print("Finder street mismatch \(community.id), \(street), \(key)") }
@@ -398,7 +444,7 @@ final class QuickFinderTests: XCTestCase {
         }
         samples.sort()
         print("FINDER COVERAGE properties=\(index.orderedCommunities.count) populated=\(populated) numbered=\(numbered) multi=\(colliding) missing=\(missing) nameMisses=\(nameMisses)")
-        print("FINDER STREET checks=\(streetChecks) missed=\(streetMisses) wrongDirect=\(wrongDirect)")
+        print("FINDER STREET checks=\(streetChecks) missed=\(streetMisses) wrongDirect=\(wrongDirect) distinctChoices=\(differingChoices)")
         print("FINDER COMBINED checks=\(oneLineChecks) missed=\(oneLineMisses)")
         XCTAssertEqual(oneLineMisses, 0)
         XCTAssertEqual(oneLineChecks, populated * 2)

@@ -13,7 +13,7 @@ public struct BundledValleyCatalog: Sendable {
         guard let file = bundle.url(forResource: "valley-manifest", withExtension: "json"),
               let data = try? Self.read(file, limit: PublicCatalogUpdateManifest.maximumBytes),
               let value = try? PublicCatalogUpdateManifest.read(data), value.schemaVersion == 2,
-              (try? PublicCatalogUpdateIntegrity.digest(data)) == "3f0035a643e3a93de1270ff1e11478ee0ad2671cb68c52260d2165c8abbe2710" else { return nil }
+              (try? PublicCatalogUpdateIntegrity.digest(data)) == "79a0f2c30c46e600b6f915ac752fe6d119f8ea9344f34012e8dc8a6ee08cff01" else { return nil }
         let root = PublicCatalogUpdateClient.latestURL.deletingLastPathComponent()
             .appendingPathComponent("revisions").appendingPathComponent(value.revision)
         var entries: [URL: URL] = [:]

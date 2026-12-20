@@ -80,7 +80,7 @@ struct QuickFinderView: View {
             .navigationDestination(isPresented: $showingPreview) {
                 if !preview.isEmpty {
                     QuickFinderMapView(store: store, location: location, navigation: navigation, offline: $offline,
-                                       places: $preview, addUnit: addUnit, done: { dismiss() })
+                                       places: $preview, addUnit: addUnit, remember: remember, done: { dismiss() })
                 }
             }
             .sheet(isPresented: $browsing) {
@@ -304,7 +304,7 @@ struct QuickFinderView: View {
                             guard result.request == request else { return }
                             open(place)
                         } label: {
-                            unitRow(place, showProperty: selectedID == nil)
+                            unitRow(place, showProperty: selectedID == nil, peers: rows)
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("finder.quick.result.\(place.id)")
@@ -345,7 +345,7 @@ struct QuickFinderView: View {
         }
     }
 
-    private func unitRow(_ place: Place, showProperty: Bool) -> some View {
+    private func unitRow(_ place: Place, showProperty: Bool, peers: [Place]) -> some View {
         HStack(spacing: 12) {
             Image(systemName: "mappin.circle.fill").font(.title2)
                 .foregroundStyle(place.isCheckedFinderDoor ? Color.teal : Color.orange)
@@ -358,7 +358,9 @@ struct QuickFinderView: View {
                     Text(place.address).font(.subheadline).foregroundStyle(.secondary)
                 }
                 if place.identityUncertain == true {
-                    Text(place.finderEvidenceTitle).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    let caption = place.finderAlternate(in: peers).map { place.finderChoiceCaption(comparedWith: $0) }
+                    Text(caption ?? place.finderEvidenceTitle)
+                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 0)
@@ -433,12 +435,22 @@ struct QuickFinderView: View {
         focus = .propertyName
     }
 
+    private func remember(_ place: Place) {
+        let alternateID = place.finderAlternate(in: store.places(in: place.communityID))?.id
+        recentPins = [place] + Array(recentPins.filter { $0.id != place.id && $0.id != alternateID }.prefix(2))
+    }
+
     private func open(_ place: Place) {
         pendingSubmit = nil
         focus = nil
-        recentPins = [place] + Array(recentPins.filter { $0.id != place.id }.prefix(2))
+        remember(place)
         if addingUnit && preview.first?.communityID == place.communityID {
-            if !preview.contains(where: { $0.id == place.id }) { preview.append(place) }
+            if let alternate = place.finderAlternate(in: store.places(in: place.communityID)),
+               let slot = preview.firstIndex(where: { $0.id == alternate.id }) {
+                preview[slot] = place
+            } else if !preview.contains(where: { $0.id == place.id }) {
+                preview.append(place)
+            }
         } else {
             preview = [place]
         }

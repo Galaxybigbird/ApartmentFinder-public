@@ -103,7 +103,7 @@ final class PublicCatalogBundleStoreTests: XCTestCase {
                                               publicCatalogStore: cache, publicCatalogClient: offline)
         func check(_ app: AppStore) throws {
             XCTAssertNil(app.errorMessage)
-            XCTAssertEqual(app.publicCatalogRevisionLabel, "2026.12.20.130")
+            XCTAssertEqual(app.publicCatalogRevisionLabel, "2026.12.20.133")
             XCTAssertGreaterThanOrEqual(app.communities.count, 3_388)
             XCTAssertEqual(app.verifiedDoorCount, 0)
             let query = QuickFinder(address: "7955 W Badura Ave #226", index: app.finderIndex)
@@ -118,6 +118,20 @@ final class PublicCatalogBundleStoreTests: XCTestCase {
             XCTAssertEqual(app.place(id: candidate.id), candidate)
             let absent = QuickFinder(address: "7955 W Badura Ave #1000", index: app.finderIndex)
             XCTAssertTrue(absent.units(in: app.places(in: "cabrillo")).exact.isEmpty)
+            for text in ["8610 S Maryland Pkwy #1005", "15 Via Mantova #401", "40 Via Mantova #403"] {
+                let query = QuickFinder(address: text, index: app.finderIndex)
+                let records = query.loadIDs.flatMap { app.places(in: $0) }
+                let matches = query.units(in: records)
+                XCTAssertNil(matches.direct, text)
+                XCTAssertEqual(matches.exact.count, 2, text)
+                let first = try XCTUnwrap(matches.exact.first)
+                let other = try XCTUnwrap(first.finderAlternate(in: records))
+                XCTAssertEqual(other, matches.exact.last)
+                XCTAssertEqual(app.place(id: other.id), other)
+                let firstCaption = first.finderPinCaption(in: records)
+                XCTAssertNotEqual(firstCaption, other.finderPinCaption(in: records))
+                if text.hasPrefix("40 ") { XCTAssertTrue(firstCaption.contains("Plan only")) }
+            }
         }
         let before = installed?.personal
         await installed?.refreshPublicCatalogIfDue()
@@ -125,7 +139,7 @@ final class PublicCatalogBundleStoreTests: XCTestCase {
         XCTAssertEqual(installed?.personal, before)
         installed = nil
         let selected = try XCTUnwrap(cache.loadIndexed())
-        XCTAssertEqual(selected.manifest.sequence, 390)
+        XCTAssertEqual(selected.manifest.sequence, 393)
         XCTAssertEqual(selected.catalog.communities.count, 3_388)
         XCTAssertEqual(selected.placeStore.totalCount, 376_349)
         XCTAssertFalse(selected.canRollback)

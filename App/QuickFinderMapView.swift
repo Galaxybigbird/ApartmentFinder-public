@@ -8,9 +8,10 @@ struct QuickFinderMapView: View {
     @Binding var offline: Bool
     @Binding var places: [Place]
     let addUnit: () -> Void
+    let remember: (Place) -> Void
     let done: () -> Void
     @State private var selectedID: String?
-    @State private var pinCaption: (id: String, text: String)?
+    @State private var pinCaption: (id: String, text: String, alternate: Place?)?
     @State private var showingTools = false
     @State private var editing: Place?
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -99,7 +100,8 @@ struct QuickFinderMapView: View {
         .task(id: place) {
             // Use the selected community once when opening or changing a pin.
             // Panning the map never needs to reload the location index.
-            pinCaption = (place.id, place.finderPinCaption(in: store.places(in: place.communityID)))
+            let peers = store.places(in: place.communityID)
+            pinCaption = (place.id, place.finderPinCaption(in: peers), place.finderAlternate(in: peers))
         }
         .navigationDestination(item: $route) { link in
             ApartmentMiniRouteView(store: store, location: location, groupID: link.group,
@@ -149,6 +151,22 @@ struct QuickFinderMapView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(place.isCheckedFinderDoor ? Color.teal : Color.primary)
                 .accessibilityIdentifier("finder.pin.evidence")
+            if let info = pinCaption, info.id == place.id, let alternate = info.alternate {
+                Button {
+                    guard let slot = places.firstIndex(where: { $0.id == place.id }),
+                          store.place(id: alternate.id) == alternate,
+                          !places.contains(where: { $0.id == alternate.id }) else { return }
+                    // Compare the other estimate in the same slot. This is
+                    // still one delivery and must never create a second stop.
+                    places[slot] = alternate
+                    selectedID = alternate.id
+                    remember(alternate)
+                } label: {
+                    Label("Show other pin", systemImage: "arrow.left.arrow.right")
+                        .frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("finder.pin.other")
+            }
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout(spacing: 10))
             layout {
                 if let link = links.first, links.count == 1 {

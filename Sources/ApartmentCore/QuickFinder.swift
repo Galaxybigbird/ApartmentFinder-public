@@ -315,7 +315,39 @@ public extension Place {
     var isCheckedFinderDoor: Bool {
         kind == .door && verification == .fieldVerified && identityUncertain != true
     }
+    private var finderPlanOnly: Bool {
+        identityUncertain == true && notes.hasPrefix("Planned location only.")
+    }
+
+    /// Compare only like-for-like estimates. Two buildings or two streets
+    /// with the same number are different destinations, never a pin toggle.
+    func finderAlternate(in peers: [Place]) -> Place? {
+        guard kind == .unitPosition, verification == .estimated, referenceKind == nil,
+              identityUncertain == true, !unit.isEmpty else { return nil }
+        var candidate: Place?
+        for other in peers where other.id != id && other.unit == unit && other.communityID == communityID &&
+            other.address == address && other.building == building && other.floor == floor &&
+            other.finderUnitTitle == finderUnitTitle && other.referenceKind == nil &&
+            (other.kind == .unitPosition || other.kind == .door) {
+            guard candidate == nil, other.identityUncertain == true, other.kind == .unitPosition,
+                  other.verification == .estimated, other.coordinate != coordinate else { return nil }
+            candidate = other
+        }
+        return candidate
+    }
+
+    /// Relative position of the two markers. This says nothing about the
+    /// direction that either door faces, or which entrance is usable.
+    func finderChoiceCaption(comparedWith other: Place) -> String {
+        let dy = coordinate.latitude - other.coordinate.latitude
+        let dx = (coordinate.longitude - other.coordinate.longitude) *
+            cos((coordinate.latitude + other.coordinate.latitude) * .pi / 360)
+        let direction = abs(dx) > abs(dy) ? (dx > 0 ? "East" : "West") : (dy > 0 ? "North" : "South")
+        return direction + (finderPlanOnly ? " pin · Plan only" : " pin · Check entrance")
+    }
+
     var finderEvidenceTitle: String {
+        if finderPlanOnly { return "Plan only · Check access" }
         guard identityUncertain == true else { return pinEvidenceLabel }
         return verification == .estimated ? "Estimated · Check unit and building" : "Check unit and building"
     }
@@ -325,6 +357,8 @@ public extension Place {
     /// map, without inferring the number of doors or a common entrance.
     func finderPinCaption(in peers: [Place]) -> String {
         guard kind == .unitPosition else { return finderEvidenceTitle }
+        if let other = finderAlternate(in: peers) { return finderChoiceCaption(comparedWith: other) }
+        if finderPlanOnly { return finderEvidenceTitle }
         if verification == .estimated, let side = entranceSideEstimate {
             let entry = side.entryLevelDescription.trimmingCharacters(in: .whitespacesAndNewlines)
             if entry.count <= 64, !entry.contains(where: { $0.isNewline }),
