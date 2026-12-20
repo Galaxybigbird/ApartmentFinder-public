@@ -145,7 +145,9 @@ class PublicPreflightTests(unittest.TestCase):
         self.assertRegex(layout, r'TabView\(selection: \$selectedTab\) \{[\s\S]*\}\s+\.disabled\(store.privatePackImportPending\)\s+\}')
         for boundary in ('.fileImporter(isPresented: $importingPack, allowedContentTypes: [.folder])',
                          'importSelectedPrivatePack(result, into: store, location: location)',
-                         '.onOpenURL { url in imports.open(', '.task { imports.refresh(store: store) }',
+                         '.onOpenURL { url in imports.open(',
+                         '.task {\n            shiftTracker.bind(store: store, location: location)\n'
+                         '            imports.refresh(store: store)\n        }',
                          '.sheet(item: $imports.request)', '.alert("ApartmentFinder"'):
             self.assertIn(boundary, source)
         self.assertNotIn('.id(', layout)
