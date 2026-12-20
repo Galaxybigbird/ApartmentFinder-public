@@ -42,12 +42,12 @@ final class QuickFinderUITests: XCTestCase {
 
     private func open() {
         tap(app.buttons["apartments.finder"])
-        let field = app.textFields["finder.address"]
+        let field = app.textFields["finder.quick.address"]
         XCTAssertTrue(field.waitForExistence(timeout: 8))
         XCTAssertFalse(app.maps.firstMatch.exists)
         XCTAssertFalse(app.buttons["finder.addPin"].exists)
         XCTAssertFalse(app.textFields["finder.building"].exists)
-        XCTAssertTrue(app.textFields["finder.unit"].isHittable)
+        XCTAssertTrue(app.textFields["finder.quick.unit"].isHittable)
         XCTAssertTrue(field.value as? String != "9314 W Russell Rd")
     }
 
@@ -70,14 +70,14 @@ final class QuickFinderUITests: XCTestCase {
 
     func testShorthandSearchShowsPinWithoutImportingOrEditing() {
         open()
-        let field = app.textFields["finder.address"]
+        let field = app.textFields["finder.quick.address"]
         capture("Search")
         field.typeText("Tuscano 2066")
         let row = app.buttons["finder.result." + pin66]
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         XCTAssertTrue(row.isHittable)
         capture("Results")
-        tap(app.buttons["finder.search"])
+        tap(app.buttons["finder.quick.search"])
         assertPin(pin66, unit: "2066")
         capture("Pin")
         tap(app.buttons["finder.pin.done"])
@@ -95,13 +95,13 @@ final class QuickFinderUITests: XCTestCase {
 
     func testPropertyFirstThenAddAnotherUnitWithoutChangingManifest() {
         open()
-        app.textFields["finder.address"].typeText("Tusc")
+        app.textFields["finder.quick.address"].typeText("Tusc")
         tap(app.buttons["finder.site.tuscano"])
-        app.textFields["finder.unit"].typeText("2066")
+        app.textFields["finder.quick.unit"].typeText("2066")
         tap(app.buttons["finder.result." + pin66])
         assertPin(pin66, unit: "2066")
         tap(app.buttons["finder.pin.addUnit"])
-        let unit = app.textFields["finder.unit"]
+        let unit = app.textFields["finder.quick.unit"]
         XCTAssertTrue(unit.waitForExistence(timeout: 6))
         unit.tap()
         unit.typeText("2067")
@@ -120,6 +120,11 @@ final class QuickFinderUITests: XCTestCase {
         tap(app.buttons["finder.pin.unit." + pin66])
         assertPin(pin66, unit: "2066")
         capture("MiniRoute")
+        tap(app.buttons["finder.pin.options"])
+        tap(app.buttons["finder.pin.remove"])
+        XCTAssertTrue(left.waitForNonExistence(timeout: 6))
+        assertPin(pin67, unit: "2067")
+        XCTAssertFalse(app.buttons["finder.pin.unit." + pin66].exists)
         tap(app.buttons["finder.pin.done"])
         XCTAssertTrue(app.buttons["apartments.finder"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["apartment.tuscano"].exists)
@@ -127,16 +132,16 @@ final class QuickFinderUITests: XCTestCase {
 
     func testMissingAndConflictingUnitsDoNotLeaveAStaleResult() {
         open()
-        let address = app.textFields["finder.address"]
+        let address = app.textFields["finder.quick.address"]
         address.typeText("7255 W Sunset Rd Apt 2066")
         let row = app.buttons["finder.result." + pin66]
         XCTAssertTrue(row.waitForExistence(timeout: 8))
-        let unit = app.textFields["finder.unit"]
+        let unit = app.textFields["finder.quick.unit"]
         unit.tap()
         unit.typeText("9999")
         XCTAssertTrue(app.staticTexts["Two different units"].waitForExistence(timeout: 5))
         XCTAssertFalse(row.exists)
-        tap(app.buttons["finder.search"])
+        tap(app.buttons["finder.quick.search"])
         XCTAssertFalse(app.maps.firstMatch.exists)
         tap(app.buttons["finder.clearAddress"])
         address.typeText("Tuscano")
@@ -153,8 +158,8 @@ final class QuickFinderUITests: XCTestCase {
         tap(app.buttons["manifest.import"])
         XCTAssertTrue(app.buttons["apartment.tuscano"].waitForExistence(timeout: 12))
         open()
-        app.textFields["finder.address"].typeText("Tuscano 2137")
-        tap(app.buttons["finder.search"])
+        app.textFields["finder.quick.address"].typeText("Tuscano 2137")
+        tap(app.buttons["finder.quick.search"])
         let route = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "finder.pin.route.")).firstMatch
         tap(route)
         let delivery = app.buttons["mini.delivered"]
@@ -170,7 +175,9 @@ final class QuickFinderUITests: XCTestCase {
         tap(app.buttons["finder.tools"])
         XCTAssertTrue(app.buttons["finder.community"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.textFields["finder.building"].exists)
+        XCTAssertTrue(app.textFields["finder.address"].exists)
+        XCTAssertFalse(app.textFields["finder.quick.address"].exists)
         tap(app.buttons["finder.tools.close"])
-        XCTAssertTrue(app.buttons["finder.search"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["finder.quick.search"].waitForExistence(timeout: 5))
     }
 }

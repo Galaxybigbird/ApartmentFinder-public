@@ -60,6 +60,9 @@ jobs:
             -onlyUsePackageVersionsFromResolvedFile \
             -parallel-testing-enabled NO \
             -only-testing:ApartmentFinderUITests/QuickFinderUITests \
+            -only-testing:ApartmentFinderUITests/FinderTabTests/testFinderCommunityPickerKeepsSpanishWellsReachable \
+            -only-testing:ApartmentFinderUITests/FinderTabTests/testSpanishRidgeSectionsRemainDistinctAndDisputedBuildingStaysUnknown \
+            -only-testing:ApartmentFinderTests/PublicCatalogRefreshStoreTests/testFutureRefreshRollbackAndConservativeShare \
             -only-testing:ApartmentFinderTests/NativeDeliveryMapTests \
             -only-testing:ApartmentFinderTests/LocationServiceTests \
             -only-testing:ApartmentFinderTests/ManifestReplacementTests/testDirectImportReplacesOldCompletedRouteAndKeepsPersonalMapWorkAcrossReopen \

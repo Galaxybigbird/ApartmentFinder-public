@@ -144,8 +144,17 @@ struct FinderPinMap: View {
                 estimated: place.verification == .estimated || place.identityUncertain == true, referenceLabel: nil,
                 radius: place.mapHighlightRadius(ready: checked), frontage: place.entranceSideEstimate?.frontage ?? [])
         }
+        // A dashed segment means stop order only. Keep approximate and
+        // stacked pins unconnected, without bridging across a gap.
+        let guides: [[Coordinate]] = zip(places, places.dropFirst()).compactMap { first, next in
+            guard first.coordinate != next.coordinate, first.communityID == next.communityID,
+                  first.verification != .estimated, next.verification != .estimated,
+                  first.identityUncertain != true, next.identityUncertain != true,
+                  first.entranceSideEstimate == nil, next.entranceSideEstimate == nil else { return nil }
+            return [first.coordinate, next.coordinate]
+        }
         ApartmentDeliveryMapScene(groupID: selected.communityID, community: nil, pins: points,
-            guides: [], areas: [], frameCoordinates: places.map(\.coordinate),
+            guides: guides, areas: [], frameCoordinates: places.map(\.coordinate),
             coverage: places.count == 1 ? "Unit \(selected.unit)" : "\(places.count) units",
             locker: nil, location: location, select: select, finding: true)
     }
@@ -193,7 +202,7 @@ private struct ApartmentDeliveryMapScene: View {
             .overlay(alignment: .topLeading) {
                 VStack(alignment: .leading, spacing: 4) {
                     coverageLabel
-                    if !guides.isEmpty { Text("Dashed line: stop order only").font(.caption2) }
+                    if !guides.isEmpty { Text(finding ? "Dashed line shows order" : "Dashed line: stop order only").font(.caption2) }
                     if pins.isEmpty {
                         Text(!areas.isEmpty ? "Building areas only · unit location unknown" : community == nil ? "Community location not mapped" : "Community area · doors not mapped").font(.caption2)
                             .accessibilityIdentifier("mini.communityLocation")

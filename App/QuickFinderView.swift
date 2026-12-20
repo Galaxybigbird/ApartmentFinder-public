@@ -66,13 +66,14 @@ struct QuickFinderView: View {
                 .accessibilityIdentifier("finder.results")
             }
             .background(Color(.systemGroupedBackground))
+            .accessibilityHidden(showingTools || showingUpdates || browsing || showingPreview)
             .navigationTitle(addingUnit ? "Add a unit" : "Find a unit")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbar }
             .navigationDestination(isPresented: $showingPreview) {
                 if !preview.isEmpty {
                     QuickFinderMapView(store: store, location: location, navigation: navigation, offline: $offline,
-                                       places: preview, addUnit: addUnit, done: { dismiss() })
+                                       places: $preview, addUnit: addUnit, done: { dismiss() })
                 }
             }
             .sheet(isPresented: $browsing) {
@@ -144,7 +145,7 @@ struct QuickFinderView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary).frame(width: 22)
                     TextField("Apartment name or address", text: $address)
-                        .accessibilityIdentifier("finder.address")
+                        .accessibilityIdentifier("finder.quick.address")
                         .autocorrectionDisabled().textInputAutocapitalization(.words)
                         .focused($focus, equals: .propertyName)
                         .submitLabel(.search).onSubmit(submit)
@@ -160,7 +161,7 @@ struct QuickFinderView: View {
             HStack(spacing: 10) {
                 Image(systemName: "number").foregroundStyle(.secondary).frame(width: 22)
                 TextField("Unit", text: $unit)
-                    .accessibilityIdentifier("finder.unit")
+                    .accessibilityIdentifier("finder.quick.unit")
                     .keyboardType(.numbersAndPunctuation).autocorrectionDisabled()
                     .textInputAutocapitalization(.characters)
                     .focused($focus, equals: .unit)
@@ -175,7 +176,7 @@ struct QuickFinderView: View {
                         .background(Color(red: 0.0, green: 0.43, blue: 0.42), in: Capsule())
                         .frame(minHeight: 46).contentShape(Rectangle())
                 }
-                .accessibilityLabel("Find unit").accessibilityIdentifier("finder.search")
+                .accessibilityLabel("Find unit").accessibilityIdentifier("finder.quick.search")
             }
         }
         .padding(.leading, 15).padding(.trailing, 8).padding(.vertical, 3)
@@ -394,7 +395,14 @@ struct QuickFinderView: View {
         address = property
         selectedID = site.id
         unit = proposedUnit
-        focus = .unit
+        if proposedUnit.isEmpty {
+            focus = .unit
+        } else {
+            // They already supplied the unit and explicitly chose the site.
+            // Apply the same exact-match safety rules as the Search key.
+            focus = nil
+            pendingSubmit = request
+        }
     }
 
     private func changeProperty() {

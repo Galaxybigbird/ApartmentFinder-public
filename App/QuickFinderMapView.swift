@@ -6,7 +6,7 @@ struct QuickFinderMapView: View {
     let location: LocationService
     let navigation: LocalNavigation
     @Binding var offline: Bool
-    let places: [Place]
+    @Binding var places: [Place]
     let addUnit: () -> Void
     let done: () -> Void
     @State private var selectedID: String?
@@ -63,25 +63,30 @@ struct QuickFinderMapView: View {
                 .accessibilityIdentifier("finder.pin.map")
             Divider()
             if places.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(Array(places.enumerated()), id: \.element.id) { index, pin in
-                            Button {
-                                selectedID = pin.id
-                            } label: {
-                                Text("\(index + 1) · #\(pin.unit)").font(.subheadline.bold()).monospacedDigit()
-                                    .padding(.horizontal, 14).frame(minHeight: 40)
-                                    .background(place.id == pin.id ? Color.teal.opacity(0.22) : Color.secondary.opacity(0.1),
-                                                in: Capsule())
-                                    .frame(minHeight: 44)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(Array(places.enumerated()), id: \.element.id) { index, pin in
+                                Button {
+                                    selectedID = pin.id
+                                } label: {
+                                    Text("\(index + 1) · #\(pin.unit)").font(.subheadline.bold()).monospacedDigit()
+                                        .padding(.horizontal, 14).frame(minHeight: 40)
+                                        .background(place.id == pin.id ? Color.teal.opacity(0.22) : Color.secondary.opacity(0.1),
+                                                    in: Capsule())
+                                        .frame(minHeight: 44)
+                                }
+                                .id(pin.id)
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(pin.finderUnitTitle)
+                                .accessibilityAddTraits(place.id == pin.id ? .isSelected : [])
+                                .accessibilityIdentifier("finder.pin.unit.\(pin.id)")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(pin.finderUnitTitle)
-                            .accessibilityAddTraits(place.id == pin.id ? .isSelected : [])
-                            .accessibilityIdentifier("finder.pin.unit.\(pin.id)")
-                        }
-                    }.padding(.horizontal, 16)
-                }.padding(.top, 6)
+                        }.padding(.horizontal, 16)
+                    }.padding(.top, 6)
+                    .onAppear { proxy.scrollTo(place.id, anchor: .center) }
+                    .onChange(of: place.id) { _, id in proxy.scrollTo(id, anchor: .center) }
+                }
             }
             ViewThatFits(in: .vertical) {
                 summary(place).fixedSize(horizontal: false, vertical: true)
@@ -115,6 +120,14 @@ struct QuickFinderMapView: View {
                 }
                 Spacer(minLength: 0)
                 Menu {
+                    if places.count > 1 {
+                        Button("Remove from preview", systemImage: "minus.circle") {
+                            guard places.count > 1 else { return }
+                            places.removeAll { $0.id == place.id }
+                            selectedID = places.last?.id
+                        }
+                        .accessibilityIdentifier("finder.pin.remove")
+                    }
                     Button("Correct pin", systemImage: "pencil") { editing = place }
                         .accessibilityIdentifier("finder.correct.\(place.id)")
                     Button("Map tools and sources", systemImage: "map") { showingTools = true }

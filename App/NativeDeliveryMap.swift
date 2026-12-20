@@ -214,7 +214,7 @@ struct NativeDeliveryMap: UIViewRepresentable {
         /// Keep neighboring Finder labels legible at the current zoom and
         /// heading. Reposition the hosting view only, never the coordinates.
         private func arrangeFinderLabels(in view: MKMapView) {
-            guard parent.arrangesFinderLabels, parent.pins.count > 1,
+            guard parent.arrangesFinderLabels, parent.pins.count > 1 || !labelSides.isEmpty,
                   view.bounds.width > 0, view.bounds.height > 0 else { return }
             var sides: [String: DeliveryMapPin.LabelSide] = [:]
             let points = parent.pins.map { view.convert($0.coordinate.cl, toPointTo: view) }

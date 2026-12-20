@@ -208,9 +208,8 @@ final class PublicCatalogRefreshStoreTests: XCTestCase {
 }
 
 
-// LOCAL TEST-ONLY SCENARIOS. Appended in the same file to reuse its private
-// fixture helpers. The selection/overlay integration is not yet implemented;
-// these scenarios have not been compiled or run.
+// The bundled baseline is an in-memory pack. Newer public catalog rows
+// and the reviewed overlay are fetched lazily from the indexed store.
 
 extension PublicCatalogRefreshStoreTests {
     private func reviewedProgressFromAppBundle() throws -> LocalDataPack {
@@ -349,9 +348,14 @@ extension PublicCatalogRefreshStoreTests {
         let shareOnly = try XCTUnwrap(overlay.catalog.communities.first { $0.id == "tribeca-north" })
         let future = try fictionalFuturePayload(overlay)
         let app = AppStore(storeURL: storeURL, resourceBundle: Bundle(for: AppStore.self), packDirectory: privateDirectory, publicCatalogStore: cache, publicCatalogClient: client(future))
-        let overlayVisible = app.pack?.places.contains(where: { $0.id == first.id }) == true
-        XCTAssertTrue(overlayVisible, "INTEGRATION_RED_OVERLAY actual=\(overlayVisible ? "present" : "missing") expected=present")
-        guard overlayVisible else { return }
+        // For indexed generations pack.places holds the private base only.
+        // Require the full public record by ID and via the live Finder path.
+        XCTAssertEqual(app.place(id: first.id), first)
+        let loaded = app.places(in: first.communityID)
+        XCTAssertEqual(loaded.first { $0.id == first.id }, first)
+        let finder = QuickFinder(address: first.address, unit: first.unit, selectedID: first.communityID,
+                                 index: app.finderIndex)
+        XCTAssertTrue(finder.units(in: loaded).exact.contains(first))
         let owner = Place(id: "fictional-personal-door", communityID: first.communityID, address: first.address, building: "Future", unit: first.unit, floor: "1", kind: .door, verification: .fieldVerified, coordinate: Coordinate(latitude: 36, longitude: -115), notes: "Fictional user override")
         XCTAssertTrue(app.save(owner))
         let stop = DeliveryStop(sequence: 1, address: first.address, unit: first.unit)
@@ -359,8 +363,12 @@ extension PublicCatalogRefreshStoreTests {
         let importedStop = try XCTUnwrap(imported.stops.first)
         try app.importManifest(ManifestDocument(name: "Fictional delivery", result: imported))
         await app.refreshPublicCatalog()
-        XCTAssertTrue(app.pack?.places.contains(where: { $0.id == "fictional-future-position" }) == true)
-        XCTAssertFalse(app.pack?.places.contains(where: { $0.id == first.id }) == true)
+        let replacement = try XCTUnwrap(app.place(id: "fictional-future-position"))
+        XCTAssertEqual(replacement.unit, first.unit)
+        XCTAssertEqual(replacement.communityID, first.communityID)
+        XCTAssertTrue(app.places(in: first.communityID).contains(replacement))
+        XCTAssertNil(app.place(id: first.id))
+        XCTAssertFalse(app.places(in: first.communityID).contains { $0.id == first.id })
         XCTAssertEqual(app.pack?.catalog.communities.first { $0.id == "bella-terra-henderson" }?.digitalLocker?.status, .absent)
         XCTAssertEqual(app.doorMatch(stop, groupID: first.communityID).readyDoor?.id, owner.id)
         XCTAssertEqual(app.personal.stops.map(\.id), [importedStop.id])
@@ -375,7 +383,8 @@ extension PublicCatalogRefreshStoreTests {
         XCTAssertTrue(app.knownApartmentAddresses.contains { LocalSearch.addressKey($0) == LocalSearch.addressKey("200 Fictional Rd") })
         await app.rollbackPublicCatalog()
         XCTAssertEqual(try cache.load()?.manifest.revision, "fictional-prior")
-        XCTAssertFalse(app.pack?.places.contains(where: { $0.id == first.id }) == true)
+        XCTAssertNil(app.place(id: first.id))
+        XCTAssertFalse(app.places(in: first.communityID).contains { $0.id == first.id })
         XCTAssertEqual(app.doorMatch(stop, groupID: first.communityID).readyDoor?.id, owner.id)
         XCTAssertEqual(try documents(storeURL), beforeRollback)
         let selectionAfterRollback = try Data(contentsOf: cache.directory.appendingPathComponent("selection.json"))
@@ -387,7 +396,9 @@ extension PublicCatalogRefreshStoreTests {
         XCTAssertFalse(app.knownApartmentAddresses.contains { LocalSearch.addressKey($0) == LocalSearch.addressKey("200 Fictional Rd") })
         let offline = PublicCatalogUpdateClient { _, _ in throw URLError(.notConnectedToInternet) }
         let reopened = AppStore(storeURL: storeURL, resourceBundle: Bundle(for: AppStore.self), packDirectory: privateDirectory, publicCatalogStore: cache, publicCatalogClient: offline)
-        XCTAssertFalse(reopened.pack?.places.contains(where: { $0.id == first.id }) == true)
+        XCTAssertNil(reopened.place(id: first.id))
+        XCTAssertFalse(reopened.places(in: first.communityID).contains { $0.id == first.id })
+        XCTAssertNil(reopened.place(id: "fictional-future-position"))
         XCTAssertEqual(reopened.doorMatch(stop, groupID: first.communityID).readyDoor?.id, owner.id)
         XCTAssertEqual(reopened.personal.stops.map(\.id), [importedStop.id])
         XCTAssertEqual(try Data(contentsOf: cache.directory.appendingPathComponent("selection.json")), selectionAfterRollback)

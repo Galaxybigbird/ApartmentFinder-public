@@ -88,17 +88,17 @@ final class AppStoreScreenshotTests: XCTestCase {
         let finder = app.buttons["apartments.finder"]
         XCTAssertTrue(finder.waitForExistence(timeout: 10))
         finder.tap()
-        let searchField = app.textFields["finder.address"]
+        let searchField = app.textFields["finder.quick.address"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
         searchField.typeText("2one5")
         let site = app.buttons["finder.site.2one5"]
         XCTAssertTrue(site.waitForExistence(timeout: 10))
         try snap("05-community-picker.png")
         site.tap()
-        let unit = app.textFields["finder.unit"]
+        let unit = app.textFields["finder.quick.unit"]
         XCTAssertTrue(unit.waitForExistence(timeout: 10))
         unit.typeText("1011")
-        app.buttons["finder.search"].tap()
+        app.buttons["finder.quick.search"].tap()
         XCTAssertTrue(app.staticTexts["finder.pin.title"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.maps.firstMatch.waitForExistence(timeout: 10))
         sleep(3) // Allow satellite tiles to render for the store screenshot.
