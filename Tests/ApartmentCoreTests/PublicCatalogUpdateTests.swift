@@ -526,6 +526,9 @@ final class PublicCatalogUpdateTests: XCTestCase {
         XCTAssertLessThan(planMs, 100.0, "150-stop ApartmentRoutePlan.make too slow")
         XCTAssertLessThan(bloomMs, 100.0, "Bloom filter + 10 door matches too slow")
 
+        try QuickFinderTests.checkLiveDirectory(searchIndex) { id in
+            PublicCatalogSupplement.filterIndexedPlaces(sel.placeStore.places(in: id), policy: policy, basePlaces: [])
+        }
         let fpEnd = jetsamFootprintMB()
         print(String(format: "ALL LIVE WAVE 36 CHECKS PASSED in %.2fs | final phys_footprint=%.1f MB peak=%.1f MB",
                      Date().timeIntervalSince(t0), fpEnd.current, fpEnd.peak))

@@ -22,8 +22,9 @@ public struct QuickFinder: Sendable {
     public init(address: String, unit: String = "", selectedID: String? = nil,
                 index: FinderSearch.CommunityIndex) {
         let input = Self.parse(address, index: index)
+        let suggesting = input.matches.isEmpty && input.unit.isEmpty && unit.isEmpty && selectedID == nil
         let separate = Self.cleanUnit(unit)
-        property = input.property
+        property = suggesting ? "" : input.property
         self.unit = separate.isEmpty ? input.unit : separate
         conflict = !separate.isEmpty && !input.unit.isEmpty &&
             LocalSearch.normalized(separate) != LocalSearch.normalized(input.unit)
@@ -32,12 +33,12 @@ public struct QuickFinder: Sendable {
             matches = input.property.isEmpty ? [index.communitiesByID[selectedID]].compactMap { $0 }
                 : input.matches.filter { $0.id == selectedID }
         } else {
-            matches = input.matches
+            matches = suggesting ? index.suggestions(forPrefix: address) : input.matches
         }
         communities = matches
         // Never pick an arbitrary subset of a broad query. Show all properties
         // and let the user narrow before paying the cost of disk reads.
-        let fetch = !conflict && (selectedID != nil || (!self.unit.isEmpty && matches.count <= 4))
+        let fetch = !suggesting && !conflict && (selectedID != nil || (!self.unit.isEmpty && matches.count <= 4))
         loadIDs = fetch ? matches.map(\.id) : []
 
         let query = FinderSearch.Query(input.property)
@@ -46,7 +47,7 @@ public struct QuickFinder: Sendable {
             guard let community = index.communitiesByID[id] else { continue }
             if let streetKey = input.exactStreet {
                 restrictions[id] = [streetKey]
-            } else if !index.matchesNameOrAlias(query, communityID: id) {
+            } else if !input.isLabel && !index.matchesNameOrAlias(query, communityID: id) {
                 // Matching a house number or a street in a multi-address complex
                 // must not silently return a unit at a neighboring street.
                 var keys = Set<String>()
@@ -99,10 +100,11 @@ public struct QuickFinder: Sendable {
         var unit: String
         var matches: [Community]
         var exactStreet: String?
+        var isLabel = false
     }
 
     private static let unitPrefix = try! NSRegularExpression(
-        pattern: #"(?i)^(?:(?:apt|apartment|unit|suite|ste)\.?\s*#?\s*|#\s*)(?=[a-z0-9])"#)
+        pattern: #"(?i)^(?:(?:apt|apartment|unit|suite|ste)\.?(?:[\s#]+|(?=\d))|#\s*)(?=[a-z0-9])"#)
     private static let explicitSuffix = try! NSRegularExpression(
         pattern: #"(?i)(?:[,\s]+(?:apt|apartment|unit|suite|ste)(?:\.?[\s#]+|\.?(?=\d))|[,\s]*#\s*)([a-z0-9][a-z0-9-]*)$"#)
 
@@ -121,8 +123,13 @@ public struct QuickFinder: Sendable {
         let locality = LocalSearch.localitySuffixRange(in: text)
         let trimmed = String(text[..<(locality?.lowerBound ?? text.endIndex)])
             .trimmingCharacters(in: CharacterSet(charactersIn: " ,.\r\n\t"))
-        func lookup(_ property: String, _ unit: String) -> Input {
-            let zip = raw.postalCode
+        func lookup(_ property: String, _ unit: String, zip: String?) -> Input {
+            let exactNames = index.exactLabels(property)
+            if !exactNames.isEmpty {
+                let filtered = exactNames.filter { site in zip.map { site.searchableZIPs.contains($0) } ?? true }
+                let display = zip.map { "\(property) \($0)" } ?? property
+                return Input(property: display, unit: unit, matches: filtered, isLabel: true)
+            }
             let withZIP = zip.map { property.hasSuffix($0) ? property : "\(property) \($0)" } ?? property
             let resolved = index.resolver.resolve(property)
             let key = LocalSearch.addressKey(resolved.address)
@@ -133,26 +140,32 @@ public struct QuickFinder: Sendable {
             let matches = property.isEmpty ? [] : index.matching(withZIP)
             return Input(property: withZIP, unit: unit, matches: matches)
         }
+        let exactNames = index.exactLabels(text)
+        if !exactNames.isEmpty {
+            return Input(property: text, unit: "", matches: exactNames, isLabel: true)
+        }
         if let match = explicitSuffix.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
            let suffix = Range(match.range, in: trimmed), let value = Range(match.range(at: 1), in: trimmed) {
             let property = String(trimmed[..<suffix.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-            return lookup(property, String(trimmed[value]))
+            // A marked five-digit unit is not a ZIP. A postal code in the
+            // separately recognized city/state suffix still constrains the site.
+            return lookup(property, String(trimmed[value]), zip: locality == nil ? nil : raw.postalCode)
         }
         let resolved = index.resolver.resolve(text)
         if !resolved.unit.isEmpty, resolved.unit.contains(where: \.isNumber),
            index.communitiesByAddressKey[LocalSearch.addressKey(resolved.address)] != nil {
-            return lookup(resolved.address, resolved.unit)
+            return lookup(resolved.address, resolved.unit, zip: raw.postalCode)
         }
         // Preserve numeric property names, house numbers and ZIPs before
         // considering a trailing token to be a shorthand unit.
-        let whole = lookup(trimmed, "")
+        let whole = lookup(trimmed, "", zip: raw.postalCode)
         guard whole.matches.isEmpty, raw.postalCode == nil,
               let split = trimmed.lastIndex(where: { $0.isWhitespace || $0 == "," }) else { return whole }
         let token = trimmed[trimmed.index(after: split)...]
         let property = String(trimmed[..<split]).trimmingCharacters(in: CharacterSet(charactersIn: " ,\t\r\n"))
         guard !property.isEmpty, token.contains(where: \.isNumber),
               token.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return whole }
-        let shorthand = lookup(property, String(token))
+        let shorthand = lookup(property, String(token), zip: nil)
         return shorthand.matches.isEmpty ? whole : shorthand
     }
 }

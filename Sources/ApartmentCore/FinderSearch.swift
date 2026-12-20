@@ -23,6 +23,7 @@ public enum FinderSearch {
         private let knownStreetKeys: Set<String>
         private let entries: [Entry]
         private let entryByID: [String: Int]
+        private let entriesByLabel: [String: [Int]]
 
         public init(communities: [Community]) {
             let ordered = FinderCommunityOrder.ordered(communities)
@@ -39,6 +40,7 @@ public enum FinderSearch {
             addrSet.reserveCapacity(ordered.count * 2)
             var streetKeys = Set<String>()
             streetKeys.reserveCapacity(ordered.count * 2)
+            var labelIndex: [String: [Int]] = [:]
             var builtEntries: [Entry] = []
             builtEntries.reserveCapacity(ordered.count)
             var indexByID: [String: Int] = [:]
@@ -105,6 +107,9 @@ public enum FinderSearch {
                 }
                 for alias in community.aliases { addWords(alias, alsoName: true) }
                 let idx = builtEntries.count
+                for label in Set(([community.name] + community.aliases).map(LocalSearch.normalized)) where !label.isEmpty {
+                    labelIndex[label, default: []].append(idx)
+                }
                 if indexByID[community.id] == nil { indexByID[community.id] = idx }
                 builtEntries.append(Entry(
                     community: community,
@@ -123,6 +128,24 @@ public enum FinderSearch {
             self.resolver = DeliveryAddress.Resolver(precomputedUniqueAddressKeys: uniqueAddressPairs)
             self.entries = builtEntries
             self.entryByID = indexByID
+            self.entriesByLabel = labelIndex
+        }
+
+        /// Preserve literal property names such as “Pacific Harbor #1” before
+        /// interpreting the suffix of a combined search as a delivery unit.
+        func exactLabels(_ text: String) -> [Community] {
+            (entriesByLabel[LocalSearch.normalized(text)] ?? []).map { entries[$0].community }
+        }
+
+        /// Partial house numbers and alphanumeric names are for suggestions
+        /// only. Never feed a prefix into address or door resolution.
+        func suggestions(forPrefix text: String) -> [Community] {
+            let term = LocalSearch.normalized(text)
+            guard term.count >= 2, term.contains(where: \.isNumber),
+                  term.allSatisfy({ $0.isLetter || $0.isNumber }) else { return [] }
+            return entries.compactMap { entry in
+                entry.words.contains { $0.hasPrefix(term) } ? entry.community : nil
+            }
         }
 
         /// Exact equivalent of `FinderCommunityOrder.ordered(FinderSearch.communities(matching: query, in: communities))`.

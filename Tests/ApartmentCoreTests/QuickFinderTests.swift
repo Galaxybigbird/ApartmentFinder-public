@@ -117,4 +117,121 @@ final class QuickFinderTests: XCTestCase {
         XCTAssertEqual(QuickFinder(address: "Park", unit: "315", selectedID: "s149", index: index)
             .units(in: rows).direct?.id, "u315")
     }
+
+    func testEntireCatalogNameWithUnitOrHashInItsNameWinsBeforeExtractingTheActualUnit() {
+        for name in ["Rock Springs Vista #10", "Ventana Canyon Patio Homes Unit 3", "Pacific Harbor #1",
+                     "2one5", "Vue 5325 Apartments (5325 E Tropicana Ave)", "Summit 89123"] {
+            let index = FinderSearch.CommunityIndex(communities: [
+                site("other", "Ventana Canyon Patio Homes Unit 4", "102 Other St"),
+                site("home", name, "125 Sunset Rd")
+            ])
+            let first = QuickFinder(address: name, index: index)
+            XCTAssertEqual(first.unit, "", name)
+            XCTAssertEqual(first.communities.map(\.id), ["home"], name)
+            for suffix in [" 105", " #105", " Apt 105"] {
+                let q = QuickFinder(address: name + suffix, index: index)
+                XCTAssertEqual(q.unit, "105", name + suffix)
+                XCTAssertEqual(q.communities.map(\.id), ["home"], name + suffix)
+                XCTAssertEqual(q.units(in: [point("z", "105", site: "home", street: "125 Sunset Rd")]).direct?.id,
+                               "z", name + suffix)
+            }
+        }
+    }
+
+    func testExplicitFiveDigitUnitIsNotASecondZIPAndNumericPrefixesAreSuggestionsOnly() {
+        let records = [point("z", "10123")]
+        for input in ["7380 West Russell Rd #10123", "7380 Russell Apt 10123", "Coral Ridge #10123",
+                      "7380 W Russell Rd #10123, Las Vegas NV 89118"] {
+            let q = find(input)
+            XCTAssertEqual(q.unit, "10123", input)
+            XCTAssertEqual(q.units(in: records).direct?.id, "z", input)
+        }
+        XCTAssertTrue(find("7380 W Russell Rd #10123, Las Vegas NV 89014").communities.isEmpty)
+        let few = find("738")
+        XCTAssertEqual(few.communities.map(\.id), ["west"])
+        XCTAssertTrue(few.loadIDs.isEmpty)
+        XCTAssertNil(find("738", "10123").units(in: records).direct)
+        XCTAssertEqual(find("", "10123", selected: "west").units(in: records).direct?.id, "z")
+    }
+
+    func testChoosingACommunityRespectsItsSecondaryStreetAndThenAllowsSwitchingBackToAllUnits() {
+        let records = [point("north", "203"), point("south", "203", street: "7340 W Russell Rd")]
+        let street = find("7340", "203", selected: "west")
+        XCTAssertEqual(street.units(in: records).direct?.id, "south")
+        let name = find("", "203", selected: "west")
+        XCTAssertEqual(name.units(in: records).exact.count, 2)
+        XCTAssertNil(name.units(in: records).direct)
+        XCTAssertEqual(find("Coral", "203", selected: "west").units(in: records).exact.count, 2)
+    }
+
+    func testIdentityWarningsAndAddressNumbersCannotBeBypassedBySearchingAnotherAlias() {
+        let index = FinderSearch.CommunityIndex(communities: [
+            site("a", "South", "300 West Camellia Ave", aliases: ["Courts"]),
+            site("b", "North", "300 East Camellia Ave", aliases: ["Courts"])
+        ])
+        let records = [point("a", "003", site: "a", street: "300 West Camellia Ave"),
+                       point("b", "003", site: "b", street: "300 East Camellia Ave")]
+        for title in ["Courts", "300 Camellia", "300 Camellia Ave"] {
+            let q = QuickFinder(address: title, unit: "003", index: index)
+            XCTAssertEqual(q.units(in: records).rows.count, 2)
+            XCTAssertNil(q.units(in: records).direct)
+        }
+        let q = QuickFinder(address: "300 W Camellia Ave #003", index: index)
+        XCTAssertEqual(q.units(in: records).direct?.id, "a")
+    }
+
+    /// Called by the existing opt-in live feed benchmark. Walk one community
+    /// at a time, just as the app does, without retaining a second valley index.
+    static func checkLiveDirectory(_ index: FinderSearch.CommunityIndex,
+                                   load: (String) -> [Place]) throws {
+        let started = Date()
+        var numbered = 0, populated = 0, colliding = 0, missing = 0, nameMisses = 0
+        var samples: [Double] = []
+        for community in index.orderedCommunities {
+            let byName = QuickFinder(address: community.name, index: index)
+            if !byName.communities.contains(where: { $0.id == community.id }) || !byName.unit.isEmpty {
+                nameMisses += 1
+                if nameMisses < 5 { print("Finder name missed \(community.id)") }
+            }
+            let records = load(community.id)
+            let expected = records.filter { $0.referenceKind == nil && !LocalSearch.normalized($0.unit).isEmpty }
+            guard !expected.isEmpty else { continue }
+            populated += 1
+            numbered += expected.count
+            let query = QuickFinder(address: "", selectedID: community.id, index: index)
+            let browsable = query.units(in: records)
+            if Set(browsable.rows.map(\.id)) != Set(expected.map(\.id)) || browsable.rows.count != expected.count {
+                missing += 1
+                if missing < 5 { print("Finder list mismatch \(community.id)") }
+            }
+            // Exercise each distinct typed label and all its competing IDs.
+            for (key, rows) in Dictionary(grouping: expected, by: { LocalSearch.normalized($0.unit) }) {
+                let typed = QuickFinder(address: "", unit: key, selectedID: community.id, index: index)
+                let resolved = typed.units(in: records)
+                let ambiguous = rows.count > 1 || rows[0].identityUncertain == true
+                if rows.count > 1 { colliding += 1 }
+                let target = ambiguous ? nil : rows[0].id
+                if Set(resolved.exact.map(\.id)) != Set(rows.map(\.id)) || resolved.direct?.id != target {
+                    missing += 1
+                    if missing < 5 { print("Finder unit mismatch \(community.id), \(key)") }
+                }
+            }
+
+            let sample = expected[expected.count / 2]
+            let before = Date()
+            let address = QuickFinder(address: sample.address, unit: sample.unit, index: index)
+            _ = address.units(in: records)
+            samples.append(Date().timeIntervalSince(before) * 1_000)
+        }
+        samples.sort()
+        print("FINDER COVERAGE properties=\(index.orderedCommunities.count) populated=\(populated) numbered=\(numbered) multi=\(colliding) missing=\(missing) nameMisses=\(nameMisses)")
+        XCTAssertGreaterThan(numbered, 0)
+        XCTAssertEqual(missing, 0)
+        XCTAssertEqual(nameMisses, 0)
+        if !samples.isEmpty {
+            print(String(format: "FINDER LOOKUP warm street and unit p50=%.2f ms p95=%.2f ms p99=%.2f ms | sweep %.2fs",
+                         samples[samples.count / 2], samples[samples.count * 95 / 100],
+                         samples[samples.count * 99 / 100], Date().timeIntervalSince(started)))
+        }
+    }
 }
