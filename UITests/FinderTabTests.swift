@@ -399,10 +399,11 @@ final class FinderTabTests: XCTestCase {
     }
 
     private func replace(_ field: XCUIElement, with value: String, clearButton: String? = nil) {
-        guard field.value as? String != value else { return }
-        expectHittable(field)
         let current = field.value as? String ?? ""
-        if !current.isEmpty && current != field.placeholderValue {
+        guard current != value else { return }
+        expectHittable(field)
+        let placeholder = field.placeholderValue ?? ""
+        if !current.isEmpty && current != placeholder {
             if let clearButton {
                 let clear = app.buttons[clearButton]
                 expectHittable(clear)
@@ -419,11 +420,14 @@ final class FinderTabTests: XCTestCase {
                 selectAll.tap()
                 field.typeText(XCUIKeyboardKey.delete.rawValue)
             }
-            let empty = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                let text = field.value as? String ?? ""
-                return text.isEmpty || text == field.placeholderValue
-            }, object: nil)
-            guard XCTWaiter.wait(for: [empty], timeout: 3) == .completed else {
+            // Clearing hides the button and refocuses the field. Avoid separate
+            // accessibility snapshots for the text and placeholder on each poll.
+            let cleared = NSPredicate(
+                format: "exists == true AND hittable == true AND (value == nil OR value == %@ OR value == %@)",
+                "", placeholder
+            )
+            let empty = XCTNSPredicateExpectation(predicate: cleared, object: field)
+            guard XCTWaiter.wait(for: [empty], timeout: 10) == .completed else {
                 XCTFail("Finder test input must be cleared before entering the fixture")
                 return
             }
@@ -431,7 +435,7 @@ final class FinderTabTests: XCTestCase {
         field.tap()
         field.typeText(value)
         let entered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: field)
-        XCTAssertEqual(XCTWaiter.wait(for: [entered], timeout: 3), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [entered], timeout: 10), .completed)
         XCTAssertEqual(field.value as? String, value, "Finder test input must match the requested fixture")
     }
 
