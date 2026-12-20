@@ -374,7 +374,9 @@ struct NativeDeliveryMap: UIViewRepresentable {
                 view.configure(content: content, bottomAnchored: true)
                 view.zPriority = pin.selected ? .max : .defaultUnselected
                 view.accessibilityIdentifier = "mini.pin.\(pin.sequenceID).\(pin.placeID)"
-                view.accessibilityLabel = "Stop \(pin.sequence), unit \(pin.unit), building \(pin.building), \(pin.status)"
+                let sequence = pin.sequence.isEmpty ? "" : "Stop \(pin.sequence), "
+                let building = pin.building.isEmpty ? "" : ", building \(pin.building)"
+                view.accessibilityLabel = "\(sequence)Unit \(pin.unit)\(building), \(pin.status)"
             } else if let locker = annotation.locker {
                 view.configure(content: AnyView(DigitalLockerMapPin(evidence: locker)), bottomAnchored: true)
                 view.accessibilityIdentifier = "mini.digitalLocker"

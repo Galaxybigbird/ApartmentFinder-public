@@ -9,7 +9,7 @@ on:
         type: boolean
         default: true
       run_ios_manifest_tests:
-        description: Build iOS app + Share Extension and run ManifestReplacementTests on iPhone Simulator
+        description: Build iOS app and Share Extension, run manifest and Finder tests on iPhone Simulator
         required: false
         type: boolean
         default: false
@@ -30,7 +30,7 @@ jobs:
       - name: Run public ApartmentCore Swift unit tests
         run: swift test --disable-automatic-resolution --skip-update --filter "PublicCatalogUpdateTests|ManifestTests|ManifestEventSummaryTests|DeliveryPayLogTests|ShiftStopVerifierTests|ManifestSequenceTests|Stop44ImportTests|EntranceSideEstimateTests|ApartmentRouteTests|AddressLookupTests|PersonalCommunityDirectoryTests|PublicCatalogSupplementTests|QuickFinderTests"
 
-      - name: Build iOS app + Share Extension and run ManifestReplacementTests
+      - name: Build iOS app and Share Extension, run manifest and Finder tests
         if: ${{ inputs.run_ios_manifest_tests }}
         shell: bash
         run: |
@@ -51,12 +51,15 @@ jobs:
           ')
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
-          xcodebuild test \
+          mkdir -p /tmp/quick-finder-screens
+          TEST_RUNNER_QUICK_FINDER_SCREENSHOTS=1 xcodebuild test \
             -project ApartmentFinder.xcodeproj \
             -scheme ApartmentFinder \
             -destination "id=$UDID" \
             -disableAutomaticPackageResolution \
             -onlyUsePackageVersionsFromResolvedFile \
+            -parallel-testing-enabled NO \
+            -only-testing:ApartmentFinderUITests/QuickFinderUITests \
             -only-testing:ApartmentFinderTests/LocationServiceTests \
             -only-testing:ApartmentFinderTests/ManifestReplacementTests/testDirectImportReplacesOldCompletedRouteAndKeepsPersonalMapWorkAcrossReopen \
             -only-testing:ApartmentFinderTests/ManifestReplacementTests/testSharedManifestCommitAppliesLastEventFilterAndPersistsImportReport \
@@ -64,6 +67,17 @@ jobs:
             -only-testing:ApartmentFinderTests/ManifestReplacementTests/testImportingLoadedManifestAutomaticallyAddsToStopsAndPayAndPreservesReviewDeltas \
             CODE_SIGNING_ALLOWED=NO | tee "$RUNNER_TEMP/ios-manifest-tests.log"
           grep -E "Test Case .* (passed|failed)|Executed .* tests|TEST SUCCEEDED" "$RUNNER_TEMP/ios-manifest-tests.log"
+
+          grep -q "QuickFinderUITests.*testShorthandSearchShowsPinWithoutImportingOrEditing.*passed" "$RUNNER_TEMP/ios-manifest-tests.log"
+
+      - name: Record synthetic Finder simulator screens
+        if: ${{ always() && inputs.run_ios_manifest_tests }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: finder-simulator
+          path: /tmp/quick-finder-screens/*.png
+          retention-days: 2
+          if-no-files-found: warn
 
       - name: Live Wave 36 streaming install & peak RSS verification
         if: ${{ inputs.run_live_wave_benchmark }}

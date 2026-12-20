@@ -91,6 +91,7 @@ final class AppStore: ObservableObject {
     var requiresPrivatePack: Bool { pack == nil && !catalogIndexingPending }
 
     var communities: [Community] { cachedCommunities }
+    var finderIndex: FinderSearch.CommunityIndex { cachedCommunitySearchIndex }
     var orderedCommunities: [Community] { cachedCommunitySearchIndex.orderedCommunities }
     var directoryIndex: ApartmentRoutePlan.DirectoryIndex { cachedDirectoryIndex }
     var knownApartmentAddresses: [String] { cachedKnownApartmentAddresses }

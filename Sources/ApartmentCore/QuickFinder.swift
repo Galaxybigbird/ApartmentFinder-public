@@ -29,7 +29,8 @@ public struct QuickFinder: Sendable {
             LocalSearch.normalized(separate) != LocalSearch.normalized(input.unit)
         let matches: [Community]
         if let selectedID {
-            matches = input.matches.filter { $0.id == selectedID }
+            matches = input.property.isEmpty ? [index.communitiesByID[selectedID]].compactMap { $0 }
+                : input.matches.filter { $0.id == selectedID }
         } else {
             matches = input.matches
         }

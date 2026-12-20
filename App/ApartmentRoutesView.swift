@@ -202,7 +202,7 @@ struct ApartmentRoutesView: View {
                 }
                 if let onOpenFinder {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Search communities", systemImage: "magnifyingglass", action: onOpenFinder)
+                        Button("Find a unit", systemImage: "magnifyingglass", action: onOpenFinder)
                             .labelStyle(.iconOnly)
                             .accessibilityIdentifier("apartments.finder")
                     }

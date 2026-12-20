@@ -21,7 +21,12 @@ struct DeliveryMapPin: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 5) {
-                Text(sequence)
+                if sequence.isEmpty {
+                    Image(systemName: "mappin")
+                        .font(.caption.bold()).foregroundStyle(badgeForeground)
+                        .frame(width: 20, height: 20).background(color, in: Circle())
+                } else {
+                    Text(sequence)
                     .font(.caption2.bold())
                     .monospacedDigit()
                     .foregroundStyle(badgeForeground)
@@ -36,6 +41,7 @@ struct DeliveryMapPin: View {
                                 Circle().stroke(Color.white.opacity(selected ? 0.95 : 0.65), lineWidth: 1)
                             )
                     )
+                }
                 if estimated {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.caption2)

@@ -76,7 +76,7 @@ struct RootView: View {
         .onChange(of: importingPack) { _, requested in SyntheticUIDiagnostics.packPickerChanged(requested) }
         #endif
         .sheet(isPresented: $showingFinder) {
-            FinderView(store: store, location: location, navigation: finderNavigation, offline: $offline, onDismiss: { showingFinder = false })
+            QuickFinderView(store: store, location: location, navigation: finderNavigation, offline: $offline)
         }
         .sheet(item: $imports.request) { request in
             ManifestImportView(
@@ -125,12 +125,15 @@ struct RootView: View {
     }
 }
 
-private struct FinderView: View {
+struct FinderView: View {
     @ObservedObject var store: AppStore
     let location: LocationService
     @ObservedObject var navigation: LocalNavigation
     @Binding var offline: Bool
-    var onDismiss: (() -> Void)? = nil
+    var initialPlace: Place? = nil
+    var initialCommunity: Community? = nil
+    var initialUnit = ""
+    @Environment(\.dismiss) private var dismiss
     @State private var initialized = false
     @State private var appliedPackRevision: UInt64 = 0
     @State private var appliedPublicDataRevision: UInt64 = 0
@@ -282,16 +285,15 @@ private struct FinderView: View {
                     withAnimation { scroll.scrollTo(request.target, anchor: .top) }
                 }
             }
-            .navigationTitle("ApartmentFinder").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Map tools").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    if let onDismiss {
-                        Button("Done", action: onDismiss)
-                    } else {
-                        Button("Pin data", systemImage: "arrow.triangle.2.circlepath") { publicCatalogUpdates = true }
-                            .labelStyle(.iconOnly)
-                            .accessibilityIdentifier("catalogUpdates.open")
-                    }
+                    Button("Close") { dismiss() }.accessibilityIdentifier("finder.tools.close")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Pin data", systemImage: "arrow.triangle.2.circlepath") { publicCatalogUpdates = true }
+                        .labelStyle(.iconOnly)
+                        .accessibilityIdentifier("catalogUpdates.open")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Edit search", systemImage: "magnifyingglass") {
@@ -335,9 +337,13 @@ private struct FinderView: View {
             .onAppear {
                 if !initialized {
                     initialized = true
-                    let ordered = store.orderedCommunities
-                    let initial = ordered.first { $0.id == "pace" } ?? ordered.first
-                    communityID = initial?.id; address = initial?.address ?? ""
+                    appliedPackRevision = store.packRevision
+                    appliedPublicDataRevision = store.publicCatalogDataRevision
+                    communityID = initialPlace?.communityID ?? initialCommunity?.id
+                    address = initialPlace?.address ?? initialCommunity?.address ?? ""
+                    unit = initialPlace?.unit ?? initialUnit
+                    building = initialPlace?.building ?? ""
+                    selected = initialPlace
                 }
                 if appliedPackRevision != store.packRevision { refreshAfterPackReplacement() }
                 if appliedPublicDataRevision != store.publicCatalogDataRevision { refreshAfterPublicCatalogUpdate() }

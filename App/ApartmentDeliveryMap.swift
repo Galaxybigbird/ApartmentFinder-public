@@ -32,17 +32,7 @@ struct ApartmentDeliveryMap: View {
         var buildingReference: Bool { place.referenceKind != nil }
         var id: String { stop.id + "|" + place.id }
         var highlightZoneRadius: CLLocationDistance {
-            if let estimate = place.entranceSideEstimate {
-                let origin = CLLocation(latitude: place.coordinate.latitude, longitude: place.coordinate.longitude)
-                let frontageDistance = estimate.frontage.map {
-                    origin.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude))
-                }.max() ?? 0
-                // Cover the whole supported frontage plus its uncalibrated allowance.
-                return frontageDistance + estimate.workingAllowanceMeters
-            }
-            if stop.completed { return 6.0 }
-            if ready { return 6.5 }
-            return 9.0
+            place.mapHighlightRadius(ready: ready, completed: stop.completed)
         }
         var estimateReferenceLabel: String? {
             guard place.entranceSideEstimate != nil else { return nil }
@@ -121,6 +111,46 @@ struct ApartmentDeliveryMap: View {
     }
 }
 
+private extension Place {
+    func mapHighlightRadius(ready: Bool, completed: Bool = false) -> CLLocationDistance {
+        if let estimate = entranceSideEstimate {
+            let origin = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+            let frontageDistance = estimate.frontage.map {
+                origin.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude))
+            }.max() ?? 0
+            // Cover the entire supported frontage and its working allowance.
+            return frontageDistance + estimate.workingAllowanceMeters
+        }
+        if completed { return 6.0 }
+        return ready ? 6.5 : 9.0
+    }
+}
+
+/// A search preview uses the same camera, GPS and uncertainty geometry as
+/// deliveries. These pins never create stops, completion events or pay records.
+struct FinderPinMap: View {
+    let places: [Place]
+    let selected: Place
+    let location: LocationService
+    let select: (String) -> Void
+
+    var body: some View {
+        let points = places.enumerated().map { index, place -> NativeDeliveryMap.Pin in
+            let checked = place.verification == .fieldVerified && place.kind == .door && place.identityUncertain != true
+            return .init(id: place.id, stopID: place.id, placeID: place.id, coordinate: place.coordinate,
+                sequenceID: index + 1, sequence: places.count == 1 ? "" : String(index + 1),
+                unit: place.unit, building: place.building, status: place.pinEvidenceLabel,
+                ready: checked, completed: false, selected: selected.id == place.id,
+                estimated: place.verification == .estimated || place.identityUncertain == true, referenceLabel: nil,
+                radius: place.mapHighlightRadius(ready: checked), frontage: place.entranceSideEstimate?.frontage ?? [])
+        }
+        ApartmentDeliveryMapScene(groupID: selected.communityID, community: nil, pins: points,
+            guides: [], areas: [], frameCoordinates: places.map(\.coordinate),
+            coverage: places.count == 1 ? "Unit \(selected.unit)" : "\(places.count) units",
+            locker: nil, location: location, select: select, finding: true)
+    }
+}
+
 /// Live camera and GPS changes only update this scene. Route pins and uncertainty
 /// geometry are resolved by its parent when the store or selected stop changes.
 private struct ApartmentDeliveryMapScene: View {
@@ -134,6 +164,7 @@ private struct ApartmentDeliveryMapScene: View {
     let locker: DigitalLockerEvidence?
     let location: LocationService
     let select: (String) -> Void
+    var finding = false
     @State private var camera: MapCameraPosition = .automatic
     @State private var cameraCommand: UInt64 = 0
     @State private var following = MiniRouteMapFollowingState()
@@ -167,7 +198,7 @@ private struct ApartmentDeliveryMapScene: View {
                         Text(!areas.isEmpty ? "Building areas only · unit location unknown" : community == nil ? "Community location not mapped" : "Community area · doors not mapped").font(.caption2)
                             .accessibilityIdentifier("mini.communityLocation")
                     }
-                    if showingPropertyForDistantUser {
+                    if showingPropertyForDistantUser && !finding {
                         Text(pins.isEmpty ? "You’re far from this community · showing community area" : "You’re far from this mini-route · showing apartment pins").font(.caption2)
                             .accessibilityIdentifier("mini.distantLocation")
                     }
@@ -178,7 +209,7 @@ private struct ApartmentDeliveryMapScene: View {
                 VStack(spacing: 8) {
                     DeliveryMapStyleControl(selection: $mapStyle, accessibilityID: "mini.mapStyle")
                         .background(.regularMaterial, in: Circle())
-                    Button("Show all stops", systemImage: "arrow.up.left.and.arrow.down.right") {
+                    Button(finding ? "Show selected units" : "Show all stops", systemImage: "arrow.up.left.and.arrow.down.right") {
                         following.showOverview()
                         fitAll(includeLocation: true)
                     }
@@ -188,9 +219,9 @@ private struct ApartmentDeliveryMapScene: View {
                     .accessibilityElement(children: .contain).accessibilityIdentifier("mini.mapControls")
             }
             .overlay(alignment: .bottomLeading) {
-                Text(location.status).font(.caption).padding(10)
+                if !finding { Text(location.status).font(.caption).padding(10)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-                    .padding(12).padding(.trailing, 75).accessibilityIdentifier("mini.locationStatus")
+                    .padding(12).padding(.trailing, 75).accessibilityIdentifier("mini.locationStatus") }
             }
             .automaticMapLocation(location)
             .sheet(isPresented: $showingLockerDetails) {

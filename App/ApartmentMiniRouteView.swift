@@ -57,6 +57,7 @@ struct ApartmentMiniRouteView: View {
     let location: LocationService
     let groupID: String
     var startActive = false
+    var initialStopID: String? = nil
     var switchNotBeforeUptime: TimeInterval = 0
     var onSwitchApartment: ((NextApartmentRoute.Request) -> Bool)? = nil
     @State private var started = false
@@ -85,7 +86,11 @@ struct ApartmentMiniRouteView: View {
             guard !routeInitialized else { return }
             routeInitialized = true
             if startActive, let group {
-                selection.select(group.nextStop?.id, followingQueue: true)
+                if let initialStopID, group.stops.contains(where: { $0.id == initialStopID }) {
+                    selection.select(initialStopID)
+                } else {
+                    selection.select(group.nextStop?.id, followingQueue: true)
+                }
                 started = true
             }
         }
