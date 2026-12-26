@@ -15,12 +15,14 @@ public struct QuickFinder: Sendable {
 
     public struct Units: Sendable {
         public let exact: [Place]
-        public let rows: [Place]
+        public let labelSuggestions: [Place]
+        public let prefixes: [Place]
+        public var rows: [Place] { exact + labelSuggestions + prefixes }
         /// A keyboard submission may open only a unique, complete unit match.
         /// A visible prefix suggestion always needs an explicit tap.
         public let direct: Place?
         public let addressPins: [Place]
-        public static let empty = Units(exact: [], rows: [], direct: nil, addressPins: [])
+        public static let empty = Units(exact: [], labelSuggestions: [], prefixes: [], direct: nil, addressPins: [])
     }
 
     public init(address: String, unit: String = "", selectedID: String? = nil,
@@ -95,6 +97,12 @@ public struct QuickFinder: Sendable {
         var exact: [Place] = [], alternate: [Place] = [], suggestions: [Place] = []
         var addressKeys: [String: String] = [:]
         var seen = Set<String>()
+        func allowedAddress(_ place: Place) -> Bool {
+            guard let allowed = streets[place.communityID] else { return true }
+            let street = addressKeys[place.address] ?? LocalSearch.addressKey(place.address)
+            addressKeys[place.address] = street
+            return allowed.contains(street)
+        }
         for place in places where place.referenceKind == nil && loadIDs.contains(place.communityID) {
             // Some properties also have group labels like building 72 or
             // section D. They remain available in Map tools, never as doors.
@@ -105,12 +113,7 @@ public struct QuickFinder: Sendable {
             let fallback = !wanted.isEmpty && (key == wanted ||
                 (Self.mayHavePrefix(key) && LocalSearch.normalized(Self.cleanUnit(key)) == wanted))
             guard literal || fallback || key.hasPrefix(wanted) else { continue }
-            if let allowed = streets[place.communityID] {
-                let street = addressKeys[place.address] ?? LocalSearch.addressKey(place.address)
-                addressKeys[place.address] = street
-                guard allowed.contains(street) else { continue }
-            }
-            guard seen.insert(place.id).inserted else { continue }
+            guard allowedAddress(place), seen.insert(place.id).inserted else { continue }
             if literal { exact.append(place) }
             else if fallback { alternate.append(place) }
             else { suggestions.append(place) }
@@ -122,8 +125,51 @@ public struct QuickFinder: Sendable {
         suggestions.sort(by: Self.precedes)
         let direct = !needsUnitChoice && communities.count == 1 && exact.count == 1 && exact[0].identityUncertain != true
             ? exact.first : nil
-        let references = exact.isEmpty && suggestions.isEmpty ? addressPins(in: places) : []
-        return Units(exact: exact, rows: exact + suggestions, direct: direct, addressPins: references)
+        // Keep these separate from exact matches. A different spelling or
+        // a missing building code always needs the driver's explicit tap.
+        var labels: [Place] = []
+        if exact.isEmpty && !wanted.isEmpty && !needsUnitChoice {
+            let spellings = Self.unitSpellings(wanted)
+            let digits = wanted.utf8.allSatisfy { (48...57).contains($0) }
+            if digits || !spellings.isEmpty {
+                for place in places where place.referenceKind == nil && loadIDs.contains(place.communityID) {
+                    guard place.kind == .unitPosition || place.kind == .door else { continue }
+                    let key = LocalSearch.normalized(place.unit)
+                    if digits {
+                        guard !place.building.isEmpty, key.hasSuffix(wanted) else { continue }
+                        let building = LocalSearch.normalized(place.building)
+                        guard !building.isEmpty, building.utf8.allSatisfy({
+                            (48...57).contains($0) || (97...122).contains($0)
+                        }) else { continue }
+                        // Never split a plain numeric label like 1101 into 1 and 101.
+                        guard key == building + "-" + wanted || key == building + " " + wanted ||
+                              (building.utf8.allSatisfy({ (97...122).contains($0) }) && key == building + wanted)
+                        else { continue }
+                    } else if !spellings.contains(key) { continue }
+                    guard allowedAddress(place), seen.insert(place.id).inserted else { continue }
+                    labels.append(place)
+                }
+                labels.sort(by: Self.precedes)
+            }
+        }
+        let references = exact.isEmpty && labels.isEmpty && suggestions.isEmpty ? addressPins(in: places) : []
+        return Units(exact: exact, labelSuggestions: labels, prefixes: suggestions, direct: direct, addressPins: references)
+    }
+
+    /// One letter alongside digits. Preserve zeros, fractions, punctuation
+    /// between numbers and any compound delivery label.
+    private static func unitSpellings(_ key: String) -> Set<String> {
+        guard let first = key.first, let last = key.last else { return [] }
+        let before = first.isASCII && first.isLetter
+        guard before || (last.isASCII && last.isLetter) else { return [] }
+        var digits = before ? key.dropFirst() : key.dropLast()
+        if let separator = before ? digits.first : digits.last, "- ‐‑–".contains(separator) {
+            digits = before ? digits.dropFirst() : digits.dropLast()
+        }
+        guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) }) else { return [] }
+        let left = before ? String(first) : String(digits)
+        let right = before ? String(digits) : String(last)
+        return Set(["", "-", " ", "‐", "‑", "–"].map { left + $0 + right })
     }
 
     /// A street-addressed home may legitimately have no apartment number.
@@ -158,6 +204,9 @@ public struct QuickFinder: Sendable {
             let order = left.compare(right, options: [.caseInsensitive, .numeric])
             if order != .orderedSame { return order == .orderedAscending }
         }
+        let left = lhs.finderEntrance?.rawValue ?? 2
+        let right = rhs.finderEntrance?.rawValue ?? 2
+        if left != right { return left < right }
         return lhs.id < rhs.id
     }
 
@@ -353,7 +402,16 @@ public extension Place {
         kind == .door && verification == .fieldVerified && identityUncertain != true
     }
     private var finderPlanOnly: Bool {
-        identityUncertain == true && notes.hasPrefix("Planned location only.")
+        identityUncertain == true && (notes.hasPrefix("Planned location only.") || notes.hasPrefix("Planned unit."))
+    }
+
+    fileprivate enum FinderEntrance: Int { case main, side }
+
+    fileprivate var finderEntrance: FinderEntrance? {
+        guard identityUncertain == true, verification == .estimated, kind == .unitPosition else { return nil }
+        if notes.hasPrefix("Main entrance.") { return .main }
+        if notes.hasPrefix("Side entrance.") { return .side }
+        return nil
     }
 
     /// Compare only like-for-like estimates. Two buildings or two streets
@@ -376,6 +434,9 @@ public extension Place {
     /// Relative position of the two markers. This says nothing about the
     /// direction that either door faces, or which entrance is usable.
     func finderChoiceCaption(comparedWith other: Place) -> String {
+        if let entry = finderEntrance, let second = other.finderEntrance, entry != second {
+            return finderEvidenceTitle
+        }
         let dy = coordinate.latitude - other.coordinate.latitude
         let dx = (coordinate.longitude - other.coordinate.longitude) *
             cos((coordinate.latitude + other.coordinate.latitude) * .pi / 360)
@@ -385,6 +446,10 @@ public extension Place {
 
     var finderEvidenceTitle: String {
         if finderPlanOnly { return "Plan only · Check access" }
+        if let role = finderEntrance {
+            if role == .main { return "Main entrance · Estimated" }
+            return notes.hasPrefix("Side entrance. Private access") ? "Private · Use main entrance" : "Side entrance · Estimated"
+        }
         guard identityUncertain == true else { return pinEvidenceLabel }
         return verification == .estimated ? "Estimated · Check unit and building" : "Check unit and building"
     }

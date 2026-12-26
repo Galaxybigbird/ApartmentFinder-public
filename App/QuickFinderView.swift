@@ -300,22 +300,23 @@ struct QuickFinderView: View {
             noResult("No apartment found", "Try a shorter name or a street number.")
         } else {
             if !rows.isEmpty {
-                Section {
-                    ForEach(rows) { place in
-                        Button {
-                            guard result.request == request else { return }
-                            open(place)
-                        } label: {
-                            unitRow(place, showProperty: selectedID == nil, peers: rows)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("finder.quick.result.\(place.id)")
+                if !result.units.exact.isEmpty {
+                    Section {
+                        unitButtons(result.units.exact, result: result)
+                    } header: {
+                        if result.units.exact.count > 1 { Text("Choose a location") }
                     }
-                } header: {
-                    if result.units.exact.count > 1 {
-                        Text("Choose a location")
-                    } else if !query.unit.isEmpty && result.units.exact.isEmpty {
-                        Text("Units starting with \(query.unit)")
+                }
+                if !result.units.labelSuggestions.isEmpty {
+                    Section("Check the unit label") {
+                        unitButtons(result.units.labelSuggestions, result: result)
+                    }
+                }
+                if !result.units.prefixes.isEmpty {
+                    Section {
+                        unitButtons(result.units.prefixes, result: result)
+                    } header: {
+                        if !query.unit.isEmpty { Text("Units starting with \(query.unit)") }
                     }
                 }
             } else if !addingUnit && !result.units.addressPins.isEmpty {
@@ -404,6 +405,19 @@ struct QuickFinderView: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Done") { dismiss() }.accessibilityIdentifier("finder.address.done")
             }
+        }
+    }
+
+    private func unitButtons(_ places: [Place], result: Result) -> some View {
+        ForEach(places) { place in
+            Button {
+                guard result.request == request else { return }
+                open(place)
+            } label: {
+                unitRow(place, showProperty: selectedID == nil, peers: places)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("finder.quick.result.\(place.id)")
         }
     }
 

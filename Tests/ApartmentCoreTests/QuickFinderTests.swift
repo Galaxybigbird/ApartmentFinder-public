@@ -134,6 +134,78 @@ final class QuickFinderTests: XCTestCase {
         XCTAssertTrue(find("").communities.isEmpty)
     }
 
+    func testOneLetterUnitSpellingsSuggestOnlyRealLabelsOnTheRequestedStreet() {
+        let first = point("a", "A-0107", building: "A")
+        let other = point("b", "A0107", street: "7340 West Russell Road", building: "A")
+        let almost = point("prefix", "A01070", building: "A")
+        for text in ["7380 W Russell Rd #A0107", "7380 W Russell Rd #A 0107"] {
+            let hit = find(text).units(in: [other, first, almost, first])
+            XCTAssertEqual(hit.labelSuggestions, [first], text)
+            XCTAssertTrue(hit.exact.isEmpty, text)
+            XCTAssertNil(hit.direct, text)
+            XCTAssertEqual(hit.rows.first, first, text)
+        }
+        let literal = find("Coral Ridge A0107").units(in: [first, other, almost])
+        XCTAssertEqual(literal.direct, other)
+        XCTAssertEqual(literal.rows, [other, almost])
+        XCTAssertTrue(literal.labelSuggestions.isEmpty)
+        let suffix = point("c", "12-A")
+        let suggestions = find("Coral Ridge 12a").units(in: [suffix])
+        XCTAssertEqual(suggestions.labelSuggestions, [suffix])
+        XCTAssertNil(suggestions.direct)
+        XCTAssertTrue(find("Coral Ridge #A107").units(in: [first]).rows.isEmpty)
+        XCTAssertTrue(find("Coral Ridge #A107", "A108").units(in: [point("d", "A-107")]).rows.isEmpty)
+    }
+
+    func testBuildingOptionsUseTheRecordedPrefixAndNeverSplitNumericUnits() {
+        let a = point("first", "A107", building: "A")
+        let b = point("second", "B-107", building: "B")
+        let c = point("third", "3-107", building: "3")
+        let longer = point("prefix", "1071")
+        var summary = point("summary", "A-107", building: "A")
+        summary.kind = .building
+        let distractors = [point("numeric", "1107", building: "1"), point("wrong", "A107", building: "X"),
+                           point("other", "D107", site: "east", street: "131 E Sunset Rd", building: "D"), summary]
+        let places = [a, b, c, longer] + distractors
+        let q = find("Coral Ridge 107")
+        let hits = q.units(in: places)
+        XCTAssertNil(hits.direct)
+        XCTAssertTrue(hits.exact.isEmpty)
+        XCTAssertEqual(Set(hits.labelSuggestions.map(\.id)), ["first", "second", "third"])
+        XCTAssertEqual(hits.prefixes, [longer])
+        let exact = point("literal", "107")
+        let complete = q.units(in: places + [exact])
+        XCTAssertEqual(complete.direct, exact)
+        XCTAssertEqual(complete.rows, [exact, longer])
+        XCTAssertTrue(find("Coral Ridge 3107").units(in: places).rows.isEmpty)
+        XCTAssertTrue(find("Coral Ridge #1070").units(in: places).rows.isEmpty)
+        XCTAssertTrue(find("Coral Ridge #3-107").units(in: [point("x", "3107")]).rows.isEmpty)
+    }
+
+    func testPairedEntriesAreOrderedByRoleAndBothPlannedWarningsSurvive() {
+        var side = point("a", "401")
+        side.identityUncertain = true
+        side.notes = "Side entrance. Check posted number."
+        var main = side
+        main.id = "z"
+        main.notes = "Main entrance. Estimated position."
+        main.coordinate.latitude -= 0.0001
+        let hit = find("Coral Ridge 401").units(in: [side, main])
+        XCTAssertNil(hit.direct)
+        XCTAssertEqual(hit.exact, [main, side])
+        XCTAssertEqual(main.finderPinCaption(in: hit.rows), "Main entrance · Estimated")
+        XCTAssertEqual(side.finderPinCaption(in: hit.rows), "Side entrance · Estimated")
+        side.notes = "Side entrance. Private access by the stairs."
+        XCTAssertEqual(side.finderPinCaption(in: [side, main]), "Private · Use main entrance")
+        for prefix in ["Planned unit.", "Planned location only."] {
+            main.notes = prefix + " Clark County lists vacant land."
+            XCTAssertEqual(main.finderEvidenceTitle, "Plan only · Check access")
+            XCTAssertEqual(main.finderPinCaption(in: [side, main]), "South pin · Plan only")
+        }
+        main.notes = "Planned unit area, floor 1. Check foyer."
+        XCTAssertFalse(main.finderEvidenceTitle.contains("Plan only"))
+    }
+
     func testExactBeatsPrefixButAnIncompleteUnitNeverOpens() {
         let places = [point("long", "1050"), point("exact", "105"), point("zero", "0105"), point("other", "110")]
         let q = find("Coral Ridge", "105")
