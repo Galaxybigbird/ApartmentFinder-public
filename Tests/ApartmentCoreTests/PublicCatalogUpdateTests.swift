@@ -423,7 +423,28 @@ final class PublicCatalogUpdateTests: XCTestCase {
             client = PublicCatalogUpdateClient()
         }
         let t0 = Date()
-        let manifestData = try await client.latestManifest()
+        let manifestData: Data
+        do {
+            manifestData = try await client.latestManifest()
+        } catch {
+            print("Manifest fetch failed in \(mode). Performing a separate status-only check.")
+            if mode == "LIVE" {
+                let url = PublicCatalogUpdateClient.latestURL
+                let config = URLSessionConfiguration.ephemeral
+                config.urlCredentialStorage = nil
+                config.httpCookieStorage = nil
+                let session = URLSession(configuration: config)
+                defer { session.invalidateAndCancel() }
+                var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 45)
+                request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+                request.setValue("application/json, application/geo+json", forHTTPHeaderField: "Accept")
+                if let (body, response) = try? await session.data(for: request),
+                   let http = response as? HTTPURLResponse {
+                    print("FOUNDATION PROBE status=\(http.statusCode) sameURL=\(http.url == url) bytes=\(body.count) server=\(http.value(forHTTPHeaderField: "Server") ?? "-") retry=\(http.value(forHTTPHeaderField: "Retry-After") ?? "-")")
+                }
+            }
+            throw error
+        }
         let manifest = try PublicCatalogUpdateManifest.read(manifestData)
         print("\(mode) MANIFEST rev=\(manifest.revision) seq=\(manifest.sequence) locBytes=\(manifest.files["public-locations.geojson"]?.bytes ?? 0)")
 
