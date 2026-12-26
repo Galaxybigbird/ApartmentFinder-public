@@ -135,7 +135,22 @@ final class PublicCatalogBundleStoreTests: XCTestCase {
                 XCTAssertEqual(found.exact.map(\.communityID), [expected], text)
                 XCTAssertTrue(found.addressPins.isEmpty, text)
             }
-            for text in ["6555 N Pecos Rd #9000", "7127 Mission Hills Dr #9000"] {
+            // The county roster now identifies Mission Hills homes by house number.
+            // A made-up unit must not get the house as an address-only fallback.
+            let house = QuickFinder(address: "7127 Mission Hills Dr #7127", index: app.finderIndex)
+            let home = house.units(in: house.loadIDs.flatMap { app.places(in: $0) })
+            XCTAssertEqual(home.exact.map(\.unit), ["7127"])
+            XCTAssertEqual(home.exact.map(\.communityID), ["court-yards-spanish-trail"])
+            XCTAssertNil(home.direct)
+            XCTAssertTrue(home.addressPins.isEmpty)
+            let missing = QuickFinder(address: "7127 Mission Hills Dr #9000", index: app.finderIndex)
+            XCTAssertEqual(missing.loadIDs, ["court-yards-spanish-trail"])
+            let none = missing.units(in: missing.loadIDs.flatMap { app.places(in: $0) })
+            XCTAssertTrue(none.rows.isEmpty)
+            XCTAssertNil(none.direct)
+            XCTAssertTrue(none.addressPins.isEmpty)
+            // A site and a street-addressed home whose unit field is actually empty.
+            for text in ["6555 N Pecos Rd #9000", "2527 Cracked Stone St #9000"] {
                 let lookup = QuickFinder(address: text, index: app.finderIndex)
                 let found = lookup.units(in: lookup.loadIDs.flatMap { app.places(in: $0) })
                 XCTAssertNil(found.direct, text)
