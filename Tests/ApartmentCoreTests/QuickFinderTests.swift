@@ -182,6 +182,33 @@ final class QuickFinderTests: XCTestCase {
         XCTAssertTrue(find("Coral Ridge #3-107").units(in: [point("x", "3107")]).rows.isEmpty)
     }
 
+    func testResultAndMapKeepSharedPropertyAndBuildingReferencesExplicit() {
+        var a = point("a", "2081")
+        let neighbor = point("b", "2082")
+        a.identityUncertain = true
+        for (note, title) in [
+            ("Property entrance only. Check the office.", "Property entrance only"),
+            ("Building entrance only. Check the lobby.", "Building entrance only"),
+            ("Shared property reference only. Verify on arrival.", "Property only · Check unit"),
+            ("Shared property reference. Confirm with the office.", "Property only · Check unit"),
+            ("Shared building area. Ask for directions.", "Building only · Check unit"),
+            ("District building location only.", "Building only · Check unit")
+        ] {
+            a.notes = note
+            XCTAssertEqual(a.finderEvidenceTitle, title)
+            XCTAssertEqual(a.finderPinCaption(in: [a, neighbor]), title)
+            XCTAssertNil(find("Coral Ridge 2081").units(in: [a, neighbor]).direct)
+        }
+        a.notes = "Estimated unit area. Check the posted door."
+        XCTAssertEqual(a.finderPinCaption(in: [a, neighbor]), "Shared pin · Check unit and building")
+        a.identityUncertain = false
+        a.verification = .fieldVerified
+        a.kind = .door
+        a.notes = "Building only. Old note."
+        XCTAssertTrue(a.isCheckedFinderDoor)
+        XCTAssertFalse(a.finderEvidenceTitle.contains("Building only"))
+    }
+
     func testPairedEntriesAreOrderedByRoleAndBothPlannedWarningsSurvive() {
         var side = point("a", "401")
         side.identityUncertain = true

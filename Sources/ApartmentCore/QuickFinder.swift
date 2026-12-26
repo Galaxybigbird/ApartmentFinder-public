@@ -444,8 +444,27 @@ public extension Place {
         return direction + (finderPlanOnly ? " pin · Plan only" : " pin · Check entrance")
     }
 
+    // A unit can be searchable even when its only known location is the
+    // front office, a building, or a parcel. Keep that limit visible on
+    // the result row and the map, even if multiple records share the point.
+    private var finderReferenceWarning: String? {
+        guard kind == .unitPosition, identityUncertain == true, verification == .estimated,
+              entranceSideEstimate == nil else { return nil }
+        if notes.hasPrefix("Property entrance only.") { return "Property entrance only" }
+        if notes.hasPrefix("Building entrance only.") { return "Building entrance only" }
+        if notes.hasPrefix("Shared property reference") { return "Property only · Check unit" }
+        if notes.hasPrefix("Shared building reference") || notes.hasPrefix("Shared building estimate.") ||
+            notes.hasPrefix("Shared building area.") || notes.hasPrefix("Shared building-area estimate.") ||
+            notes.hasPrefix("Building only.") || notes.hasPrefix("Building only,") ||
+            notes.hasPrefix("District building location only.") || notes.hasPrefix("Building reference shared by ") {
+            return "Building only · Check unit"
+        }
+        return nil
+    }
+
     var finderEvidenceTitle: String {
         if finderPlanOnly { return "Plan only · Check access" }
+        if let warning = finderReferenceWarning { return warning }
         if let role = finderEntrance {
             if role == .main { return "Main entrance · Estimated" }
             return notes.hasPrefix("Side entrance. Private access") ? "Private · Use main entrance" : "Side entrance · Estimated"
@@ -461,6 +480,7 @@ public extension Place {
         guard kind == .unitPosition else { return finderEvidenceTitle }
         if let other = finderAlternate(in: peers) { return finderChoiceCaption(comparedWith: other) }
         if finderPlanOnly { return finderEvidenceTitle }
+        if let warning = finderReferenceWarning { return warning }
         if verification == .estimated, let side = entranceSideEstimate {
             let entry = side.entryLevelDescription.trimmingCharacters(in: .whitespacesAndNewlines)
             if entry.count <= 64, !entry.contains(where: { $0.isNewline }),
