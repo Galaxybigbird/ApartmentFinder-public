@@ -103,8 +103,8 @@ final class PublicCatalogBundleStoreTests: XCTestCase {
                                               publicCatalogStore: cache, publicCatalogClient: offline)
         func check(_ app: AppStore) throws {
             XCTAssertNil(app.errorMessage)
-            XCTAssertEqual(app.publicCatalogRevisionLabel, "2026.12.20.142")
-            XCTAssertGreaterThanOrEqual(app.communities.count, 3_388)
+            XCTAssertEqual(app.publicCatalogRevisionLabel, "2026.12.26.177")
+            XCTAssertGreaterThanOrEqual(app.communities.count, 3_646)
             XCTAssertEqual(app.verifiedDoorCount, 0)
             let query = QuickFinder(address: "7955 W Badura Ave #226", index: app.finderIndex)
             let results = query.units(in: query.loadIDs.flatMap { app.places(in: $0) })
@@ -147,7 +147,44 @@ final class PublicCatalogBundleStoreTests: XCTestCase {
             }
             let absent = QuickFinder(address: "7955 W Badura Ave #1000", index: app.finderIndex)
             XCTAssertTrue(absent.units(in: app.places(in: "cabrillo")).exact.isEmpty)
-            for text in ["8610 S Maryland Pkwy #1005", "15 Via Mantova #401", "40 Via Mantova #403"] {
+            // The operator's entrance, a building lobby, and a specific unit
+            // stay distinguishable, including after the offline index reopens.
+            for (text, warning) in [("1915 N Simmons St #2081", "Property entrance only"),
+                                    ("213 N 9th St #206", "Building entrance only")] {
+                let query = QuickFinder(address: text, index: app.finderIndex)
+                let records = query.loadIDs.flatMap { app.places(in: $0) }
+                let found = query.units(in: records)
+                XCTAssertNil(found.direct, text)
+                XCTAssertEqual(found.exact.count, 1, text)
+                let pin = try XCTUnwrap(found.exact.first)
+                XCTAssertEqual(pin.finderEvidenceTitle, warning, text)
+                XCTAssertEqual(pin.finderPinCaption(in: records), warning, text)
+            }
+            for (text, building) in [("8610 S Maryland Pkwy #1005", "2"),
+                                     ("3800 Dalecrest Dr #1001", "26"),
+                                     ("3900 Dalecrest Dr #1001", "1")] {
+                let query = QuickFinder(address: text, index: app.finderIndex)
+                let records = query.loadIDs.flatMap { app.places(in: $0) }
+                let found = query.units(in: records)
+                XCTAssertNil(found.direct, text)
+                XCTAssertEqual(found.exact.map(\.building), [building], text)
+                let pin = try XCTUnwrap(found.exact.first)
+                XCTAssertEqual(pin.address.split(separator: " ").first, text.split(separator: " ").first, text)
+                XCTAssertNil(pin.finderAlternate(in: records), text)
+                if building == "2" { XCTAssertTrue(pin.notes.hasPrefix("Estimated west entrance.")) }
+            }
+            let xander = QuickFinder(address: "Xander 1001", index: app.finderIndex)
+            let both = xander.units(in: xander.loadIDs.flatMap { app.places(in: $0) })
+            XCTAssertNil(both.direct)
+            XCTAssertEqual(Set(both.exact.map(\.communityID)), ["lv120", "xander-3900"])
+            let spelling = QuickFinder(address: "2375 Spruce Goose St #A-107", index: app.finderIndex)
+            let options = spelling.units(in: spelling.loadIDs.flatMap { app.places(in: $0) })
+            XCTAssertTrue(options.exact.isEmpty)
+            XCTAssertNil(options.direct)
+            XCTAssertEqual(options.labelSuggestions.map(\.unit), ["A107"])
+            XCTAssertEqual(options.labelSuggestions.map(\.address), ["2375 Spruce Goose St"])
+            for text in ["15 Via Mantova #401", "15 Via Mantova #404",
+                         "20 Via Mantova #401", "40 Via Mantova #403"] {
                 let query = QuickFinder(address: text, index: app.finderIndex)
                 let records = query.loadIDs.flatMap { app.places(in: $0) }
                 let matches = query.units(in: records)
@@ -159,7 +196,15 @@ final class PublicCatalogBundleStoreTests: XCTestCase {
                 XCTAssertEqual(app.place(id: other.id), other)
                 let firstCaption = first.finderPinCaption(in: records)
                 XCTAssertNotEqual(firstCaption, other.finderPinCaption(in: records))
-                if text.hasPrefix("40 ") { XCTAssertTrue(firstCaption.contains("Plan only")) }
+                if text.hasPrefix("15 ") {
+                    XCTAssertEqual(firstCaption, "Main entrance · Estimated")
+                    let otherTitle = text.hasSuffix("404") ? "Private · Use main entrance" : "Side entrance · Estimated"
+                    XCTAssertEqual(other.finderPinCaption(in: records), otherTitle)
+                }
+                if text.hasPrefix("40 ") {
+                    XCTAssertTrue(firstCaption.contains("Plan only"))
+                    XCTAssertTrue(other.finderPinCaption(in: records).contains("Plan only"))
+                }
             }
         }
         let before = installed?.personal
@@ -168,9 +213,9 @@ final class PublicCatalogBundleStoreTests: XCTestCase {
         XCTAssertEqual(installed?.personal, before)
         installed = nil
         let selected = try XCTUnwrap(cache.loadIndexed())
-        XCTAssertEqual(selected.manifest.sequence, 402)
-        XCTAssertEqual(selected.catalog.communities.count, 3_388)
-        XCTAssertEqual(selected.placeStore.totalCount, 376_352)
+        XCTAssertEqual(selected.manifest.sequence, 437)
+        XCTAssertEqual(selected.catalog.communities.count, 3_646)
+        XCTAssertEqual(selected.placeStore.totalCount, 403_621)
         XCTAssertFalse(selected.canRollback)
         let reopened = AppStore(storeURL: url, resourceBundle: .main, packDirectory: packs,
                                 publicCatalogStore: cache, publicCatalogClient: offline)
