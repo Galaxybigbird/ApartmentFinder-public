@@ -53,57 +53,58 @@ public enum PersonalCommunityDirectory {
             }
             if effective, !rule.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { names[id] = rule.name }
         }
-        // Fast path: when there are no personal street ownership claims, avoid building
-        // ownerClaims and claimed dictionaries across all 2,400+ communities.
-        if addresses.isEmpty {
-            return directory.compactMap { original -> Community? in
-                let available = original.matchingAddresses
-                guard let address = available.first else { return nil }
-                var community = original
-                community.address = address
-                if let aliases = community.deliveryAddresses {
-                    let primaryKey = LocalSearch.addressKey(address)
-                    community.deliveryAddresses = aliases.filter { LocalSearch.addressKey($0) != primaryKey }
-                }
-                return community
-            }
-        }
+        // The first valid, unclaimed street becomes the display address.
+        // Normalize each address just once, even for sites with hundreds of aliases.
+        let hasClaims = !addresses.isEmpty
         let ownerClaims = Dictionary(grouping: addresses.flatMap { id, streets in
             streets.map { (LocalSearch.addressKey($0), id) }
         }, by: { $0.0 }).mapValues { Set($0.map { $0.1 }) }
-        func claimedByAnotherOwner(_ streetKey: String, id: String) -> Bool {
-            guard let owners = ownerClaims[streetKey], owners.count == 1 else { return false }
+        func claimedByAnotherOwner(_ key: String, id: String) -> Bool {
+            guard hasClaims, let owners = ownerClaims[key], owners.count == 1 else { return false }
             return !owners.contains(id)
         }
-        // Remove only conflicting streets. An existing unclaimed published alias
-        // can retain the same directory identity and metadata in this local view.
         var result: [Community] = []
         result.reserveCapacity(directory.count + addresses.count)
         var resultIndexByID: [String: Int] = [:]
-        resultIndexByID.reserveCapacity(directory.count + addresses.count)
         var claimed: [String: Set<String>] = [:]
-        claimed.reserveCapacity(directory.count * 2)
-        for original in directory {
-            let available = original.matchingAddresses.filter { !claimedByAnotherOwner(LocalSearch.addressKey($0), id: original.id) }
-            guard let address = available.first else { continue }
-            var community = original
-            community.address = address
-            let primaryKey = LocalSearch.addressKey(address)
-            if let aliases = community.deliveryAddresses {
-                community.deliveryAddresses = aliases.filter {
-                    let k = LocalSearch.addressKey($0)
-                    return k != primaryKey && !claimedByAnotherOwner(k, id: community.id)
-                }
-            }
-            let idx = result.count
-            result.append(community)
-            if resultIndexByID[community.id] == nil { resultIndexByID[community.id] = idx }
-            claimed[primaryKey, default: []].insert(community.id)
-            for alias in community.deliveryAddresses ?? [] {
-                let k = LocalSearch.addressKey(alias)
-                if !k.isEmpty { claimed[k, default: []].insert(community.id) }
-            }
+        if hasClaims {
+            resultIndexByID.reserveCapacity(directory.count)
+            claimed.reserveCapacity(ownerClaims.count)
         }
+        for original in directory {
+            var community = original
+            var primaryKey = LocalSearch.addressKey(original.address)
+            if claimedByAnotherOwner(primaryKey, id: original.id) { primaryKey = "" }
+            if let aliases = original.deliveryAddresses {
+                var retained: [String] = []
+                retained.reserveCapacity(aliases.count)
+                for alias in aliases {
+                    let key = LocalSearch.addressKey(alias)
+                    guard !claimedByAnotherOwner(key, id: original.id) else { continue }
+                    if !key.isEmpty {
+                        if primaryKey.isEmpty {
+                            community.address = alias
+                            primaryKey = key
+                        }
+                        if key == primaryKey { continue }
+                        // Only streets requested by a saved pin or rule can
+                        // influence the ownership check below.
+                        if hasClaims && ownerClaims[key] != nil {
+                            claimed[key, default: []].insert(original.id)
+                        }
+                    }
+                    retained.append(alias)
+                }
+                community.deliveryAddresses = retained
+            }
+            guard !primaryKey.isEmpty else { continue }
+            if hasClaims {
+                if resultIndexByID[original.id] == nil { resultIndexByID[original.id] = result.count }
+                if ownerClaims[primaryKey] != nil { claimed[primaryKey, default: []].insert(original.id) }
+            }
+            result.append(community)
+        }
+        guard hasClaims else { return result }
         for id in addresses.keys.sorted() {
             let ownerAddresses = (addresses[id] ?? []).sorted().filter { address in
                 // A newly published directory identity cannot silently acquire an
