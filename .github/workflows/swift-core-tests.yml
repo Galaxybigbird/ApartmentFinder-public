@@ -90,7 +90,7 @@ jobs:
       - name: Build the independent catalog checks
         if: ${{ inputs.run_live_wave_benchmark }}
         shell: bash
-        run: swift build -c release -Xswiftc -enable-testing --build-tests --disable-automatic-resolution --skip-update
+        run: swift build -c release -Xswiftc -DFINDER_FEED_DIAGNOSTICS -Xswiftc -enable-testing --build-tests --disable-automatic-resolution --skip-update
 
       - name: Probe the public manifest without redirects or credentials
         if: ${{ inputs.run_live_wave_benchmark }}

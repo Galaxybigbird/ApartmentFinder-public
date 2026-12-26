@@ -189,6 +189,9 @@ public enum PublicCatalogUpdateTransport {
                         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
             do {
                 guard let http = response as? HTTPURLResponse else { throw CoreError("Non-HTTP public catalog response.") }
+                #if FINDER_FEED_DIAGNOSTICS
+                print("FEED REPLY http=\(http.statusCode) file=\(url.lastPathComponent) sameURL=\(http.url == url) bytes=\(http.expectedContentLength) server=\(http.value(forHTTPHeaderField: "Server") ?? "-") retry=\(http.value(forHTTPHeaderField: "Retry-After") ?? "-")")
+                #endif
                 try PublicCatalogUpdateTransport.validateResponse(statusCode: http.statusCode, finalURL: http.url,
                                                                  expectedURL: url, declaredLength: http.expectedContentLength, maximum: maximum)
                 completionHandler(.allow)

@@ -429,6 +429,13 @@ final class PublicCatalogUpdateTests: XCTestCase {
         } catch {
             print("Manifest fetch failed in \(mode). Performing a separate status-only check.")
             if mode == "LIVE" {
+                // Keep the original failure. Check whether a manual refresh would recover.
+                do {
+                    let second = try await PublicCatalogUpdateClient().latestManifest()
+                    print("REPEATED APP CHECK read \(second.count) bytes")
+                } catch {
+                    print("REPEATED APP CHECK failed \(error)")
+                }
                 let url = PublicCatalogUpdateClient.latestURL
                 let config = URLSessionConfiguration.ephemeral
                 config.urlCredentialStorage = nil
