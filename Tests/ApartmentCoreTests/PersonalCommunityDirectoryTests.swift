@@ -2,6 +2,47 @@ import XCTest
 @testable import ApartmentCore
 
 final class PersonalCommunityDirectoryTests: XCTestCase {
+    func testNoClaimsPreservesPrimaryFallbackAndOriginalAliasOrder() throws {
+        let primary = ["", "   ", "12 North Example Street", "12 N Example St", "23 Paseo del Caf\u{00E9}"]
+        let variants: [[String]?] = [
+            nil, [], ["", " "], ["12 N Example St", "14 N Example St", "14 North Example Street"],
+            ["", "12 North Example St", "   ", "12 N Example Street", "23 Paseo del Cafe", "25 Paseo del Caf\u{00E9}"]
+        ]
+        var input: [Community] = []
+        var expected: [Community] = []
+        for address in primary {
+            for aliases in variants {
+                var item = try community("property-\(input.count)", address)
+                item.deliveryAddresses = aliases
+                input.append(item)
+                guard let first = item.matchingAddresses.first else { continue }
+                item.address = first
+                let main = LocalSearch.addressKey(first)
+                item.deliveryAddresses = aliases?.filter { LocalSearch.addressKey($0) != main }
+                expected.append(item)
+            }
+        }
+        XCTAssertEqual(PersonalCommunityDirectory.applying(places: [], rules: [], to: input), expected)
+        let ignored = ApartmentAddressRule(address: "500 Fictional St", kind: .nonApartment)
+        XCTAssertEqual(PersonalCommunityDirectory.applying(places: [], rules: [ignored], to: input), expected)
+    }
+    func testSavedOwnersPromoteFirstFreeAliasAndPreserveSharedClaims() throws {
+        var first = try community("one", "100 S Fictional St")
+        first.deliveryAddresses = ["100 South Fictional Street", " ", "102 S Fictional St",
+                                   "102 South Fictional Street", "104 S Fictional St", "106 S Fictional St"]
+        let second = try community("two", "200 S Fictional St")
+        let pins = [pin("two", "100 S Fictional St"), pin("two", "104 S Fictional St"),
+                    pin("two", "106 S Fictional St"), pin("one", "106 S Fictional St")]
+        let output = PersonalCommunityDirectory.applying(places: pins, rules: [], to: [first, second])
+        XCTAssertEqual(output.count, 2)
+        let a = try XCTUnwrap(output.first { $0.id == "one" })
+        let b = try XCTUnwrap(output.first { $0.id == "two" })
+        XCTAssertEqual(a.address, "102 S Fictional St")
+        XCTAssertEqual(a.deliveryAddresses, [" ", "106 S Fictional St"])
+        XCTAssertEqual(b.matchingAddresses, ["200 S Fictional St", "100 S Fictional St", "104 S Fictional St"])
+        XCTAssertEqual(first.address, "100 S Fictional St")
+    }
+
     private func community(_ id: String, _ address: String) throws -> Community {
         let object: [String: Any] = ["id": id, "name": "Fictional public property", "address": address,
             "zip": "89123", "aliases": [], "sourceIDs": ["fictional-source"], "researchStatus": "reference",
