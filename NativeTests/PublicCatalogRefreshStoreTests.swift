@@ -6,6 +6,53 @@ import ApartmentCore
 
 @MainActor
 final class PublicCatalogRefreshStoreTests: XCTestCase {
+    func testSimulatorLiveDeliveryAndSharedStreetChoices() async throws {
+        guard ProcessInfo.processInfo.environment["FINDER_LIVE_SIMULATOR"] == "1" else {
+            throw XCTSkip("A live read requires an explicitly requested simulator run.")
+        }
+        let client = PublicCatalogUpdateClient()
+        let data = try await client.latestManifest()
+        let manifest = try PublicCatalogUpdateManifest.read(data)
+        print("SIMULATOR LIVE revision=\(manifest.revision) sequence=\(manifest.sequence)")
+        XCTAssertGreaterThanOrEqual(manifest.sequence, 430)
+        let cache = PublicCatalogUpdateStore(directory: try root().appendingPathComponent("live", isDirectory: true))
+        let value = try await cache.installStreaming(manifestData: data, client: client)
+        let sel = try XCTUnwrap(value)
+        XCTAssertGreaterThan(sel.placeStore.totalCount, 400_000)
+        let (pack, policy) = PublicCatalogSupplement.applyingIndexed(
+            catalog: sel.catalog, paths: sel.paths, to: nil,
+            resolveReferencePlace: { sel.placeStore.place(id: $0) }
+        )
+        let directory = PersonalCommunityDirectory.applying(places: [], rules: [], to: pack.catalog.communities)
+        let index = FinderSearch.CommunityIndex(communities: directory)
+        func result(_ input: String) -> QuickFinder.Units {
+            let plan = QuickFinder(address: input, index: index)
+            let pins: [Place] = plan.loadIDs.flatMap { cid in
+                PublicCatalogSupplement.filterIndexedPlaces(sel.placeStore.places(in: cid), policy: policy, basePlaces: [])
+            }
+            return plan.units(in: pins)
+        }
+        let shared = result("Xander 3900 1001")
+        XCTAssertEqual(shared.exact.count, 2)
+        XCTAssertEqual(Set(shared.exact.map(\.communityID)), Set(["lv120", "xander-3900"]))
+        XCTAssertNil(shared.direct)
+        let south = result("3800 Dalecrest Drive #1001")
+        let north = result("3900 Dalecrest Dr 1001")
+        XCTAssertEqual(south.exact.map(\.communityID), ["lv120"])
+        XCTAssertEqual(north.exact.map(\.communityID), ["xander-3900"])
+        XCTAssertNotEqual(south.exact.first?.coordinate, north.exact.first?.coordinate)
+        XCTAssertEqual(LocalSearch.addressKey("334 Ukelele Place"), LocalSearch.addressKey("334 Ukelele Pl"))
+        if manifest.sequence >= 432 {
+            let pair = result("Paisley and Pointe 1001")
+            XCTAssertEqual(Set(pair.exact.map(\.communityID)), Set(["pointe-at-centennial-hills", "paisley-at-centennial-hills"]))
+            XCTAssertNil(pair.direct)
+            XCTAssertEqual(result("5850 Sky Pointe Dr 1001A").exact.count, 1)
+            XCTAssertEqual(result("5900 Sky Pointe Dr 1001B").exact.count, 1)
+            XCTAssertTrue(result("5850 Sky Pointe Dr 1001B").exact.isEmpty)
+        }
+        print("SIMULATOR LIVE installed=\(sel.placeStore.totalCount) duplicate-street-choices=\(shared.exact.count)")
+    }
+
     private func root() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

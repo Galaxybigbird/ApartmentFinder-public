@@ -423,35 +423,7 @@ final class PublicCatalogUpdateTests: XCTestCase {
             client = PublicCatalogUpdateClient()
         }
         let t0 = Date()
-        let manifestData: Data
-        do {
-            manifestData = try await client.latestManifest()
-        } catch {
-            print("Manifest fetch failed in \(mode). Performing a separate status-only check.")
-            if mode == "LIVE" {
-                // Keep the original failure. Check whether a manual refresh would recover.
-                do {
-                    let second = try await PublicCatalogUpdateClient().latestManifest()
-                    print("REPEATED APP CHECK read \(second.count) bytes")
-                } catch {
-                    print("REPEATED APP CHECK failed \(error)")
-                }
-                let url = PublicCatalogUpdateClient.latestURL
-                let config = URLSessionConfiguration.ephemeral
-                config.urlCredentialStorage = nil
-                config.httpCookieStorage = nil
-                let session = URLSession(configuration: config)
-                defer { session.invalidateAndCancel() }
-                var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 45)
-                request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-                request.setValue("application/json, application/geo+json", forHTTPHeaderField: "Accept")
-                if let (body, response) = try? await session.data(for: request),
-                   let http = response as? HTTPURLResponse {
-                    print("FOUNDATION PROBE status=\(http.statusCode) sameURL=\(http.url == url) bytes=\(body.count) server=\(http.value(forHTTPHeaderField: "Server") ?? "-") retry=\(http.value(forHTTPHeaderField: "Retry-After") ?? "-")")
-                }
-            }
-            throw error
-        }
+        let manifestData = try await client.latestManifest()
         let manifest = try PublicCatalogUpdateManifest.read(manifestData)
         print("\(mode) MANIFEST rev=\(manifest.revision) seq=\(manifest.sequence) locBytes=\(manifest.files["public-locations.geojson"]?.bytes ?? 0)")
 
@@ -529,6 +501,32 @@ final class PublicCatalogUpdateTests: XCTestCase {
         let searchIndex = FinderSearch.CommunityIndex(communities: directoryCommunities)
         let dirIndex = ApartmentRoutePlan.DirectoryIndex(communities: directoryCommunities, from: searchIndex)
         let idxMs = Date().timeIntervalSince(tIdx) * 1000.0
+        func result(_ input: String) -> QuickFinder.Units {
+            let plan = QuickFinder(address: input, index: searchIndex)
+            let pins: [Place] = plan.loadIDs.flatMap { cid in
+                PublicCatalogSupplement.filterIndexedPlaces(sel.placeStore.places(in: cid), policy: policy, basePlaces: [])
+            }
+            return plan.units(in: pins)
+        }
+        let shared = result("Xander 3900 1001")
+        XCTAssertEqual(shared.exact.count, 2)
+        XCTAssertEqual(Set(shared.exact.map(\.communityID)), Set(["lv120", "xander-3900"]))
+        XCTAssertNil(shared.direct)
+        let south = result("3800 Dalecrest Drive #1001")
+        let north = result("3900 Dalecrest Dr 1001")
+        XCTAssertEqual(south.exact.map(\.communityID), ["lv120"])
+        XCTAssertEqual(north.exact.map(\.communityID), ["xander-3900"])
+        XCTAssertNotEqual(south.exact.first?.coordinate, north.exact.first?.coordinate)
+        XCTAssertEqual(LocalSearch.addressKey("334 Ukelele Place"), LocalSearch.addressKey("334 Ukelele Pl"))
+        if manifest.sequence >= 432 {
+            let pair = result("Paisley and Pointe 1001")
+            XCTAssertEqual(Set(pair.exact.map(\.communityID)), Set(["pointe-at-centennial-hills", "paisley-at-centennial-hills"]))
+            XCTAssertNil(pair.direct)
+            XCTAssertEqual(result("5850 Sky Pointe Dr 1001A").exact.count, 1)
+            XCTAssertEqual(result("5900 Sky Pointe Dr 1001B").exact.count, 1)
+            XCTAssertTrue(result("5850 Sky Pointe Dr 1001B").exact.isEmpty)
+        }
+        print("CHECKOUT CATALOG street-finder-check shared=\(shared.exact.count)")
 
         let pickerQueries = [
             "", "b", "bl", "blo", "bloo", "bloom", "7075", "7075 gowan", "3300 tenaya",

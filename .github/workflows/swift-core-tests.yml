@@ -52,7 +52,7 @@ jobs:
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
           mkdir -p /tmp/quick-finder-screens
-          TEST_RUNNER_QUICK_FINDER_SCREENSHOTS=1 xcodebuild test \
+          TEST_RUNNER_QUICK_FINDER_SCREENSHOTS=1 TEST_RUNNER_FINDER_LIVE_SIMULATOR=1 xcodebuild test \
             -project ApartmentFinder.xcodeproj \
             -scheme ApartmentFinder \
             -destination "id=$UDID" \
@@ -65,6 +65,7 @@ jobs:
             -only-testing:ApartmentFinderUITests/FinderTabTests/testSpanishRidgeSectionsRemainDistinctAndDisputedBuildingStaysUnknown \
             -only-testing:ApartmentFinderTests/PublicCatalogBundleStoreTests/testFreshOfflineSearchUsesSignedValleyRevisionAndReopensItsIndex \
             -only-testing:ApartmentFinderTests/PublicCatalogRefreshStoreTests/testFutureRefreshRollbackAndConservativeShare \
+            -only-testing:ApartmentFinderTests/PublicCatalogRefreshStoreTests/testSimulatorLiveDeliveryAndSharedStreetChoices \
             -only-testing:ApartmentFinderTests/NativeDeliveryMapTests \
             -only-testing:ApartmentFinderTests/LocationServiceTests \
             -only-testing:ApartmentFinderTests/ManifestReplacementTests/testDirectImportReplacesOldCompletedRouteAndKeepsPersonalMapWorkAcrossReopen \
@@ -75,6 +76,7 @@ jobs:
           grep -E "Test Case .* (passed|failed)|Executed .* tests|TEST SUCCEEDED" "$RUNNER_TEMP/ios-manifest-tests.log"
 
           grep -q "PublicCatalogBundleStoreTests.*testFreshOfflineSearchUsesSignedValleyRevisionAndReopensItsIndex.*passed" "$RUNNER_TEMP/ios-manifest-tests.log"
+          grep -q "PublicCatalogRefreshStoreTests.*testSimulatorLiveDeliveryAndSharedStreetChoices.*passed" "$RUNNER_TEMP/ios-manifest-tests.log"
           grep -q "QuickFinderUITests.*testShorthandSearchShowsPinWithoutImportingOrEditing.*passed" "$RUNNER_TEMP/ios-manifest-tests.log"
           grep -q "PublicCatalogUpdatesUITests.*testOfflineRefreshKeepsCatalogSelectionAndPinEditingAvailable.*passed" "$RUNNER_TEMP/ios-manifest-tests.log"
 
@@ -88,34 +90,12 @@ jobs:
           if-no-files-found: warn
 
       - name: Build the independent catalog checks
-        if: ${{ inputs.run_live_wave_benchmark }}
+        if: ${{ !cancelled() && inputs.run_live_wave_benchmark }}
         shell: bash
         run: swift build -c release -Xswiftc -DFINDER_FEED_DIAGNOSTICS -Xswiftc -enable-testing --build-tests --disable-automatic-resolution --skip-update
 
-      - name: Probe the public manifest without redirects or credentials
-        if: ${{ inputs.run_live_wave_benchmark }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          url='https://raw.githubusercontent.com/Galaxybigbird/ApartmentFinder-public/catalog-data/latest-v3.json'
-          curl --silent --show-error --max-time 45 --output "$RUNNER_TEMP/probe.json" \
-            --header 'Cache-Control: no-cache' --header 'Accept: application/json, application/geo+json' \
-            --write-out 'PUBLIC PROBE http=%{http_code} bytes=%{size_download} seconds=%{time_total}\n' "$url" || echo "Public probe unavailable"
-
-      - name: Check the live app transport and Finder
-        id: live
-        if: ${{ inputs.run_live_wave_benchmark }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          RUN_LIVE_WAVE36_BENCH=1 /usr/bin/time -l swift test -c release --skip-build --filter testLiveWave36StreamingInstallAndPeakRSS 2>&1 | tee "$RUNNER_TEMP/bench.log"
-          PEAK_BYTES=$(awk '/maximum resident set size/ {print $1}' "$RUNNER_TEMP/bench.log" | tail -n 1)
-          PEAK_MB=$(python3 -c "print(round($PEAK_BYTES / 1048576.0, 2))")
-          echo "=== OS-MEASURED PEAK RSS: ${PEAK_MB} MB (${PEAK_BYTES} bytes) ==="
-          python3 -c "assert $PEAK_MB < 250.0, f'Peak RSS too high: {$PEAK_MB} MB'"
-
       - name: Retrieve the catalog through a separate read-only Git checkout
-        if: ${{ !cancelled() && inputs.run_live_wave_benchmark && (steps.live.outcome == 'success' || steps.live.outcome == 'failure') }}
+        if: ${{ !cancelled() && inputs.run_live_wave_benchmark }}
         uses: actions/checkout@v4
         with:
           ref: catalog-data
@@ -126,7 +106,7 @@ jobs:
             /latest-v3.json
 
       - name: Check Finder and streaming memory independently of HTTP
-        if: ${{ !cancelled() && inputs.run_live_wave_benchmark && (steps.live.outcome == 'success' || steps.live.outcome == 'failure') }}
+        if: ${{ !cancelled() && inputs.run_live_wave_benchmark }}
         shell: bash
         run: |
           set -euo pipefail
