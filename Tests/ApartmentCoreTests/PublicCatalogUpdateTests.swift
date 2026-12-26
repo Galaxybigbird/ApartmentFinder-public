@@ -403,11 +403,29 @@ final class PublicCatalogUpdateTests: XCTestCase {
             return (0, 0)
         }
         let streamStore = PublicCatalogUpdateStore(directory: temporary.appendingPathComponent("live-wave36", isDirectory: true))
-        let client = PublicCatalogUpdateClient()
+        let client: PublicCatalogUpdateClient
+        let mode: String
+        if let path = ProcessInfo.processInfo.environment["QUICK_FINDER_SNAPSHOT_ROOT"] {
+            mode = "CHECKOUT"
+            let root = URL(fileURLWithPath: path, isDirectory: true)
+            client = PublicCatalogUpdateClient { url, maximum in
+                try PublicCatalogUpdateTransport.validateURL(url)
+                // Test only. The client still validates file size, checksums, admission and indexing.
+                let relative = url.pathComponents.dropFirst(4)
+                guard !relative.isEmpty, !relative.contains("..") else { throw CocoaError(.fileReadInvalidFileName) }
+                let file = relative.reduce(root) { $0.appendingPathComponent($1) }
+                let bytes = try Data(contentsOf: file)
+                guard bytes.count <= maximum else { throw CocoaError(.fileReadCorruptFile) }
+                return bytes
+            }
+        } else {
+            mode = "LIVE"
+            client = PublicCatalogUpdateClient()
+        }
         let t0 = Date()
         let manifestData = try await client.latestManifest()
         let manifest = try PublicCatalogUpdateManifest.read(manifestData)
-        print("LIVE MANIFEST rev=\(manifest.revision) seq=\(manifest.sequence) locBytes=\(manifest.files["public-locations.geojson"]?.bytes ?? 0)")
+        print("\(mode) MANIFEST rev=\(manifest.revision) seq=\(manifest.sequence) locBytes=\(manifest.files["public-locations.geojson"]?.bytes ?? 0)")
 
         let t1 = Date()
         let installedOpt = try await streamStore.installStreaming(manifestData: manifestData, client: client)
@@ -530,7 +548,7 @@ final class PublicCatalogUpdateTests: XCTestCase {
             PublicCatalogSupplement.filterIndexedPlaces(sel.placeStore.places(in: id), policy: policy, basePlaces: [])
         }
         let fpEnd = jetsamFootprintMB()
-        print(String(format: "LIVE WAVE 36 CHECKS finished in %.2fs | final phys_footprint=%.1f MB peak=%.1f MB",
+        print(String(format: "\(mode) WAVE 36 CHECKS finished in %.2fs | final phys_footprint=%.1f MB peak=%.1f MB",
                      Date().timeIntervalSince(t0), fpEnd.current, fpEnd.peak))
         XCTAssertLessThan(fpEnd.peak, 150.0, "Peak Jetsam physical footprint must stay under 150 MB")
     }
